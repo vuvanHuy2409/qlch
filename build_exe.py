@@ -8,6 +8,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Console Windows mặc định dùng cp1252 -> không in được tiếng Việt. Ép UTF-8.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+    except Exception:
+        pass
+
 # Loại bỏ các gói nặng không dùng tới (nếu môi trường Python cài sẵn AI/Data Science) để bản .EXE nhẹ và nhanh
 EXCLUDED_HEAVY_MODULES = [
     "torch",
