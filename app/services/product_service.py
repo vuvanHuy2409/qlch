@@ -1,0 +1,388 @@
+"""Dịch vụ Quản lý Danh mục, Sản phẩm, Linh kiện, Kho IMEI/Serial và Kiểm kê kho."""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from app.database.connection import get_connection, transaction
+
+
+def list_categories() -> List[Dict[str, Any]]:
+    with get_connection() as conn:
+        rows = conn.execute("SELECT * FROM categories ORDER BY sort_order ASC, name ASC").fetchall()
+        return [dict(r) for r in rows]
+
+
+def save_category(name: str, code: str = "", description: str = "", cat_id: Optional[int] = None) -> int:
+    clean_name = (name or "").strip()
+    if not clean_name:
+        raise ValueError("Tên danh mục không được để trống.")
+    clean_code = (code or f"DM-{datetime.now().strftime('%H%M%S')}").strip().upper()
+    with transaction() as conn:
+        if cat_id:
+            conn.execute(
+                "UPDATE categories SET code = ?, name = ?, description = ? WHERE id = ?",
+                (clean_code, clean_name, description.strip(), cat_id),
+            )
+            return int(cat_id)
+        cur = conn.execute(
+            "INSERT INTO categories (code, name, description) VALUES (?, ?, ?)",
+            (clean_code, clean_name, description.strip()),
+        )
+        return int(cur.lastrowid)
+
+
+def sync_product_imei_stock(conn: sqlite3.Connection, product_id: int) -> float:
+    """Đồng bộ số lượng tồn kho của sản phẩm quản lý theo IMEI bằng đúng số máy IN_STOCK."""
+    p_row = conn.execute("SELECT tracking_type FROM products WHERE id = ?", (product_id,)).fetchone()
+    if not p_row or p_row["tracking_type"] != "IMEI":
+        return 0.0
+    cnt = conn.execute(
+        "SELECT COUNT(*) FROM product_imeis WHERE product_id = ? AND status = 'IN_STOCK'",
+        (product_id,),
+    ).fetchone()[0]
+    conn.execute(
+        "UPDATE products SET stock_qty = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        (float(cnt), product_id),
+    )
+    return float(cnt)
+
+
+def _generate_sku(conn: sqlite3.Connection, prefix: str = "SP") -> str:
+    cnt = conn.execute("SELECT COUNT(*) FROM products").fetchone()[0] + 1
+    while True:
+        candidate = f"{prefix}{cnt:04d}"
+        exists = conn.execute("SELECT 1 FROM products WHERE sku = ?", (candidate,)).fetchone()
+        if not exists:
+            return candidate
+        cnt += 1
+
+
+def list_products(
+    search: str = "",
+    category_id: Optional[int] = None,
+    tracking_type: str = "",
+    low_stock_only: bool = False,
+    active_only: bool = True,
+) -> List[Dict[str, Any]]:
+    conds: List[str] = []
+    params: List[Any] = []
+    if active_only:
+        conds.append("p.is_active = 1")
+    if category_id:
+        conds.append("p.category_id = ?")
+        params.append(category_id)
+    if tracking_type:
+        conds.append("p.tracking_type = ?")
+        params.append(tracking_type)
+    if low_stock_only:
+        conds.append("p.tracking_type != 'SERVICE' AND p.stock_qty <= p.min_stock_qty")
+    if search.strip():
+        kw = f"%{search.strip()}%"
+        conds.append(
+            """(
+                p.name LIKE ? OR p.sku LIKE ? OR p.barcode LIKE ? OR p.brand LIKE ?
+                OR EXISTS (SELECT 1 FROM product_imeis im WHERE im.product_id = p.id AND im.imei_1 LIKE ?)
+            )"""
+        )
+        params.extend([kw, kw, kw, kw, kw])
+
+    where_sql = ("WHERE " + " AND ".join(conds)) if conds else ""
+    sql = f"""
+        SELECT p.*, COALESCE(c.name, 'Chưa phân loại') AS category_name
+        FROM products p
+        LEFT JOIN categories c ON c.id = p.category_id
+        {where_sql}
+        ORDER BY p.id DESC
+    """
+    with get_connection() as conn:
+        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+def get_product(product_id: int) -> Optional[Dict[str, Any]]:
+    with get_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT p.*, COALESCE(c.name, 'Chưa phân loại') AS category_name
+            FROM products p
+            LEFT JOIN categories c ON c.id = p.category_id
+            WHERE p.id = ?
+            """,
+            (product_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def save_product(data: Dict[str, Any]) -> int:
+    name = (data.get("name") or "").strip()
+    if not name:
+        raise ValueError("Tên sản phẩm / linh kiện / dịch vụ không được để trống.")
+
+    prod_id = data.get("id")
+    tracking = (data.get("tracking_type") or "QUANTITY").strip().upper()
+    if tracking not in ("QUANTITY", "IMEI", "SERVICE"):
+        tracking = "QUANTITY"
+
+    cost_price = float(data.get("cost_price", 0) or 0)
+    retail_price = float(data.get("retail_price", 0) or 0)
+    wholesale_price = float(data.get("wholesale_price", 0) or 0)
+    design_fee = float(data.get("default_design_fee", 0) or 0)
+    stock_qty = 0.0 if tracking == "SERVICE" else float(data.get("stock_qty", 0) or 0)
+    min_stock = float(data.get("min_stock_qty", 2) or 0)
+    warranty = int(data.get("warranty_months", 6) or 0)
+
+    with transaction() as conn:
+        sku = (data.get("sku") or "").strip().upper() or _generate_sku(conn)
+        if prod_id:
+            old = conn.execute("SELECT stock_qty, tracking_type FROM products WHERE id = ?", (prod_id,)).fetchone()
+            final_stock = float(old["stock_qty"]) if (old and tracking == "IMEI") else stock_qty
+            conn.execute(
+                """
+                UPDATE products
+                SET sku = ?, barcode = ?, name = ?, category_id = ?, brand = ?, unit = ?,
+                    tracking_type = ?, cost_price = ?, retail_price = ?, wholesale_price = ?,
+                    default_design_fee = ?, stock_qty = ?, min_stock_qty = ?, warranty_months = ?,
+                    specifications = ?, image_path = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (
+                    sku,
+                    (data.get("barcode") or "").strip(),
+                    name,
+                    data.get("category_id"),
+                    (data.get("brand") or "").strip(),
+                    (data.get("unit") or "Chiếc").strip(),
+                    tracking,
+                    cost_price,
+                    retail_price,
+                    wholesale_price,
+                    design_fee,
+                    final_stock,
+                    min_stock,
+                    warranty,
+                    (data.get("specifications") or "").strip(),
+                    (data.get("image_path") or "").strip(),
+                    prod_id,
+                ),
+            )
+            if tracking == "IMEI":
+                sync_product_imei_stock(conn, int(prod_id))
+            return int(prod_id)
+        else:
+            init_stock = 0.0 if tracking in ("IMEI", "SERVICE") else stock_qty
+            cur = conn.execute(
+                """
+                INSERT INTO products (
+                    sku, barcode, name, category_id, brand, unit, tracking_type,
+                    cost_price, retail_price, wholesale_price, default_design_fee,
+                    stock_qty, min_stock_qty, warranty_months, specifications, image_path
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    sku,
+                    (data.get("barcode") or "").strip(),
+                    name,
+                    data.get("category_id"),
+                    (data.get("brand") or "").strip(),
+                    (data.get("unit") or "Chiếc").strip(),
+                    tracking,
+                    cost_price,
+                    retail_price,
+                    wholesale_price,
+                    design_fee,
+                    init_stock,
+                    min_stock,
+                    warranty,
+                    (data.get("specifications") or "").strip(),
+                    (data.get("image_path") or "").strip(),
+                ),
+            )
+            new_id = int(cur.lastrowid)
+            if init_stock > 0:
+                conn.execute(
+                    """
+                    INSERT INTO stock_movements (product_id, movement_type, qty_before, qty_change, qty_after, unit_cost, reference_code, note)
+                    VALUES (?, 'INIT', 0, ?, ?, ?, ?, 'Tồn kho ban đầu khi tạo sản phẩm')
+                    """,
+                    (new_id, init_stock, init_stock, cost_price, sku),
+                )
+            return new_id
+
+
+def delete_product(product_id: int) -> None:
+    with transaction() as conn:
+        used_sales = conn.execute("SELECT 1 FROM sales_items WHERE product_id = ? LIMIT 1", (product_id,)).fetchone()
+        used_purch = conn.execute("SELECT 1 FROM purchase_items WHERE product_id = ? LIMIT 1", (product_id,)).fetchone()
+        if used_sales or used_purch:
+            conn.execute("UPDATE products SET is_active = 0 WHERE id = ?", (product_id,))
+        else:
+            conn.execute("DELETE FROM products WHERE id = ?", (product_id,))
+
+
+def adjust_stock_quantity(product_id: int, actual_qty: float, reason: str = "Kiểm kê cân bằng kho") -> None:
+    with transaction() as conn:
+        row = conn.execute("SELECT sku, tracking_type, stock_qty, cost_price FROM products WHERE id = ?", (product_id,)).fetchone()
+        if not row:
+            raise ValueError("Không tìm thấy sản phẩm.")
+        if row["tracking_type"] == "IMEI":
+            raise ValueError("Sản phẩm quản lý theo IMEI được tính tồn kho tự động theo danh sách IMEI trong kho.")
+        before = float(row["stock_qty"])
+        diff = float(actual_qty) - before
+        conn.execute("UPDATE products SET stock_qty = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (float(actual_qty), product_id))
+        conn.execute(
+            """
+            INSERT INTO stock_movements (product_id, movement_type, qty_before, qty_change, qty_after, unit_cost, reference_code, note)
+            VALUES (?, 'ADJUST', ?, ?, ?, ?, ?, ?)
+            """,
+            (product_id, before, diff, float(actual_qty), float(row["cost_price"]), row["sku"], reason),
+        )
+
+
+def list_imeis(
+    product_id: Optional[int] = None,
+    status: str = "",
+    search: str = "",
+) -> List[Dict[str, Any]]:
+    conds: List[str] = []
+    params: List[Any] = []
+    if product_id:
+        conds.append("im.product_id = ?")
+        params.append(product_id)
+    if status:
+        conds.append("im.status = ?")
+        params.append(status)
+    if search.strip():
+        kw = f"%{search.strip()}%"
+        conds.append("(im.imei_1 LIKE ? OR im.imei_2 LIKE ? OR im.serial_number LIKE ? OR p.name LIKE ? OR p.sku LIKE ?)")
+        params.extend([kw, kw, kw, kw, kw])
+
+    where_sql = ("WHERE " + " AND ".join(conds)) if conds else ""
+    sql = f"""
+        SELECT im.*, p.sku AS product_sku, p.name AS product_name, p.retail_price AS default_retail_price
+        FROM product_imeis im
+        JOIN products p ON p.id = im.product_id
+        {where_sql}
+        ORDER BY im.id DESC
+    """
+    with get_connection() as conn:
+        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+def add_imei_direct(data: Dict[str, Any]) -> int:
+    """Thêm trực tiếp 1 máy có IMEI vào kho (khởi tạo kho đầu kỳ)."""
+    prod_id = int(data["product_id"])
+    imei_1 = (data.get("imei_1") or "").strip()
+    if not imei_1:
+        raise ValueError("Số IMEI / Serial không được để trống.")
+
+    with transaction() as conn:
+        p = conn.execute("SELECT cost_price, retail_price, warranty_months FROM products WHERE id = ?", (prod_id,)).fetchone()
+        if not p:
+            raise ValueError("Sản phẩm không tồn tại.")
+        cost = float(data.get("cost_price", p["cost_price"]) or p["cost_price"])
+        sell_sug = float(data.get("sell_price_suggest", p["retail_price"]) or p["retail_price"])
+        cur = conn.execute(
+            """
+            INSERT INTO product_imeis (
+                product_id, imei_1, imei_2, serial_number, color, storage,
+                condition_grade, battery_health, cost_price, sell_price_suggest,
+                status, warranty_months, notes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'IN_STOCK', ?, ?)
+            """,
+            (
+                prod_id,
+                imei_1,
+                (data.get("imei_2") or "").strip(),
+                (data.get("serial_number") or "").strip(),
+                (data.get("color") or "").strip(),
+                (data.get("storage") or "").strip(),
+                (data.get("condition_grade") or "Mới 100%").strip(),
+                int(data.get("battery_health", 100) or 100),
+                cost,
+                sell_sug,
+                int(data.get("warranty_months", p["warranty_months"]) or 6),
+                (data.get("notes") or "").strip(),
+            ),
+        )
+        sync_product_imei_stock(conn, prod_id)
+        return int(cur.lastrowid)
+
+
+def bulk_import_products(rows: List[Dict[str, Any]]) -> int:
+    count = 0
+    with transaction() as conn:
+        cat_map = {r["name"].lower(): r["id"] for r in conn.execute("SELECT id, name FROM categories").fetchall()}
+        for r in rows:
+            if not r.get("name"):
+                continue
+            cat_name = (r.get("category_name") or "").strip()
+            cat_id = cat_map.get(cat_name.lower()) if cat_name else None
+            if cat_name and not cat_id:
+                c_cur = conn.execute(
+                    "INSERT INTO categories (code, name) VALUES (?, ?)",
+                    (f"DM-{len(cat_map) + 10:02d}", cat_name),
+                )
+                cat_id = int(c_cur.lastrowid)
+                cat_map[cat_name.lower()] = cat_id
+
+            sku = (r.get("sku") or "").strip().upper()
+            existing = conn.execute("SELECT id FROM products WHERE sku = ?", (sku,)).fetchone() if sku else None
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE products
+                    SET name = ?, barcode = ?, category_id = ?, brand = ?, unit = ?,
+                        cost_price = ?, retail_price = ?, wholesale_price = ?,
+                        default_design_fee = ?, warranty_months = ?, specifications = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        r["name"],
+                        r.get("barcode", ""),
+                        cat_id,
+                        r.get("brand", ""),
+                        r.get("unit", "Chiếc"),
+                        float(r.get("cost_price", 0)),
+                        float(r.get("retail_price", 0)),
+                        float(r.get("wholesale_price", 0)),
+                        float(r.get("default_design_fee", 0)),
+                        int(r.get("warranty_months", 6)),
+                        r.get("specifications", ""),
+                        existing["id"],
+                    ),
+                )
+            else:
+                new_sku = sku or _generate_sku(conn)
+                tr_type = r.get("tracking_type", "QUANTITY")
+                if tr_type not in ("QUANTITY", "IMEI", "SERVICE"):
+                    tr_type = "QUANTITY"
+                init_qty = float(r.get("stock_qty", 0)) if tr_type == "QUANTITY" else 0.0
+                conn.execute(
+                    """
+                    INSERT INTO products (
+                        sku, barcode, name, category_id, brand, unit, tracking_type,
+                        cost_price, retail_price, wholesale_price, default_design_fee,
+                        stock_qty, warranty_months, specifications
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        new_sku,
+                        r.get("barcode", ""),
+                        r["name"],
+                        cat_id,
+                        r.get("brand", ""),
+                        r.get("unit", "Chiếc"),
+                        tr_type,
+                        float(r.get("cost_price", 0)),
+                        float(r.get("retail_price", 0)),
+                        float(r.get("wholesale_price", 0)),
+                        float(r.get("default_design_fee", 0)),
+                        init_qty,
+                        int(r.get("warranty_months", 6)),
+                        r.get("specifications", ""),
+                    ),
+                )
+            count += 1
+    return count

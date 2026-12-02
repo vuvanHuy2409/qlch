@@ -1,0 +1,13 @@
+.venv/
+.venv_win/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+build/
+dist/
+*.spec
+storage/
+release/
+.pytest_cache/
+portable_config.json
+.DS_Store

@@ -1,0 +1,51 @@
+name: Build Windows EXE
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cai thu vien
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Chay kiem thu
+        continue-on-error: true
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q
+
+      - name: Build ThanhLuongMobile.exe
+        run: python build_exe.py
+
+      - name: Them huong dan su dung
+        shell: pwsh
+        run: |
+          @"
+          THANH LUONG MOBILE - Phan mem quan ly cua hang (Windows)
+
+          1. Giai nen file zip ra thu muc bat ky (VD: D:\ThanhLuongMobile).
+             Khong giai nen vao Program Files.
+          2. Bam dup ThanhLuongMobile.exe de chay. Khong can cai Python.
+          3. Neu Windows hien 'Windows protected your PC':
+             bam 'More info' -> 'Run anyway'.
+          4. Du lieu luu trong thu muc 'storage' canh file .exe.
+             Doi thu muc: muc 9 Bao cao & Cai dat -> Cai dat Thu muc Luu tru.
+          5. Them so dien thoai cua hang: muc 9 -> Cai dat Cua hang.
+          "@ | Set-Content -Encoding UTF8 dist\ThanhLuongMobile\HUONG_DAN.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ThanhLuongMobile_Windows
+          path: dist/ThanhLuongMobile

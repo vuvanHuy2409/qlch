@@ -1,0 +1,266 @@
+"""Dịch vụ Sổ quỹ Tiền mặt - Ngân hàng, Báo cáo Lãi lỗ Hộ kinh doanh và Thống kê Dashboard."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional
+
+from app.database.connection import get_connection, transaction
+
+
+def create_cashbook_voucher(data: Dict[str, Any]) -> int:
+    """Lập Phiếu Thu / Phiếu Chi ngoài (Tiền điện, mặt bằng, vận chuyển, thu nhập khác...)."""
+    tx_type = (data.get("tx_type") or "EXPENSE").strip().upper()
+    channel = (data.get("channel") or "CASH").strip().upper()
+    amount = float(data.get("amount", 0) or 0)
+    if amount <= 0:
+        raise ValueError("Số tiền giao dịch phải lớn hơn 0.")
+
+    bank_id = data.get("bank_account_id") if channel == "BANK" else None
+    category = (data.get("category") or ("OTHER_INCOME" if tx_type == "INCOME" else "OPERATING_EXPENSE")).strip()
+    prefix = "PT" if tx_type == "INCOME" else "PC"
+    tx_date = (data.get("tx_date") or datetime.now().strftime("%Y-%m-%d %H:%M")).strip()
+
+    with transaction() as conn:
+        cnt = conn.execute("SELECT COUNT(*) FROM cashbook_transactions").fetchone()[0] + 1
+        tx_code = f"{prefix}-{datetime.now().strftime('%Y%m%d')}-{cnt:04d}"
+        while conn.execute("SELECT 1 FROM cashbook_transactions WHERE tx_code = ?", (tx_code,)).fetchone():
+            cnt += 1
+            tx_code = f"{prefix}-{datetime.now().strftime('%Y%m%d')}-{cnt:04d}"
+
+        cur = conn.execute(
+            """
+            INSERT INTO cashbook_transactions (
+                tx_code, tx_type, category, channel, bank_account_id, amount,
+                counterparty_name, description, tx_date
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                tx_code,
+                tx_type,
+                category,
+                channel,
+                bank_id,
+                amount,
+                (data.get("counterparty_name") or "").strip(),
+                (data.get("description") or "").strip(),
+                tx_date,
+            ),
+        )
+        if channel == "BANK" and bank_id:
+            delta = amount if tx_type == "INCOME" else -amount
+            conn.execute("UPDATE bank_accounts SET current_balance = current_balance + ? WHERE id = ?", (delta, bank_id))
+        return int(cur.lastrowid)
+
+
+def list_cashbook_transactions(
+    date_from: str = "",
+    date_to: str = "",
+    channel: str = "",
+    tx_type: str = "",
+) -> List[Dict[str, Any]]:
+    conds: List[str] = []
+    params: List[Any] = []
+    if date_from:
+        conds.append("substr(c.tx_date, 1, 10) >= ?")
+        params.append(date_from)
+    if date_to:
+        conds.append("substr(c.tx_date, 1, 10) <= ?")
+        params.append(date_to)
+    if channel:
+        conds.append("c.channel = ?")
+        params.append(channel)
+    if tx_type:
+        conds.append("c.tx_type = ?")
+        params.append(tx_type)
+    where_sql = ("WHERE " + " AND ".join(conds)) if conds else ""
+    sql = f"""
+        SELECT c.*, COALESCE(b.bank_code || ' - ' || b.account_number, 'Tiền mặt') AS account_label
+        FROM cashbook_transactions c
+        LEFT JOIN bank_accounts b ON b.id = c.bank_account_id
+        {where_sql}
+        ORDER BY c.id DESC
+    """
+    with get_connection() as conn:
+        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+def get_fund_balances() -> Dict[str, Any]:
+    with get_connection() as conn:
+        cash_in = conn.execute("SELECT COALESCE(SUM(amount), 0) FROM cashbook_transactions WHERE channel = 'CASH' AND tx_type = 'INCOME'").fetchone()[0]
+        cash_out = conn.execute("SELECT COALESCE(SUM(amount), 0) FROM cashbook_transactions WHERE channel = 'CASH' AND tx_type = 'EXPENSE'").fetchone()[0]
+        banks = [dict(r) for r in conn.execute("SELECT * FROM bank_accounts WHERE is_active = 1 ORDER BY is_default DESC, id ASC").fetchall()]
+        bank_total = sum(float(b["current_balance"]) for b in banks)
+        return {
+            "cash_balance": float(cash_in) - float(cash_out),
+            "bank_total_balance": bank_total,
+            "total_liquid_funds": (float(cash_in) - float(cash_out)) + bank_total,
+            "banks": banks,
+        }
+
+
+def get_business_report(date_from: str, date_to: str) -> Dict[str, Any]:
+    """Báo cáo Kết quả Kinh doanh chi tiết (Doanh thu hàng + Tiền thiết kế - Giá vốn - Chi phí = Lãi ròng)."""
+    with get_connection() as conn:
+        sales_agg = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS invoice_count,
+                COALESCE(SUM(goods_subtotal), 0) AS goods_revenue,
+                COALESCE(SUM(design_service_total), 0) AS design_service_revenue,
+                COALESCE(SUM(discount_amount), 0) AS total_discount,
+                COALESCE(SUM(final_total), 0) AS net_revenue,
+                COALESCE(SUM(total_cost_amount), 0) AS cogs,
+                COALESCE(SUM(gross_profit), 0) AS gross_profit
+            FROM sales_invoices
+            WHERE status = 'COMPLETED'
+              AND substr(invoice_date, 1, 10) >= ?
+              AND substr(invoice_date, 1, 10) <= ?
+            """,
+            (date_from, date_to),
+        ).fetchone()
+
+        repair_extra = conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(total_charge), 0) AS repair_rev,
+                COALESCE(SUM(parts_cost_total), 0) AS repair_cost
+            FROM repair_tickets
+            WHERE status = 'DELIVERED'
+              AND sales_invoice_id IS NULL
+              AND substr(received_date, 1, 10) >= ?
+              AND substr(received_date, 1, 10) <= ?
+            """,
+            (date_from, date_to),
+        ).fetchone()
+
+        op_exp = conn.execute(
+            """
+            SELECT COALESCE(SUM(amount), 0)
+            FROM cashbook_transactions
+            WHERE tx_type = 'EXPENSE'
+              AND category = 'OPERATING_EXPENSE'
+              AND substr(tx_date, 1, 10) >= ?
+              AND substr(tx_date, 1, 10) <= ?
+            """,
+            (date_from, date_to),
+        ).fetchone()[0]
+
+        other_inc = conn.execute(
+            """
+            SELECT COALESCE(SUM(amount), 0)
+            FROM cashbook_transactions
+            WHERE tx_type = 'INCOME'
+              AND category = 'OTHER_INCOME'
+              AND substr(tx_date, 1, 10) >= ?
+              AND substr(tx_date, 1, 10) <= ?
+            """,
+            (date_from, date_to),
+        ).fetchone()[0]
+
+        inv_val = conn.execute(
+            "SELECT COALESCE(SUM(stock_qty * cost_price), 0) FROM products WHERE is_active = 1 AND tracking_type != 'SERVICE'"
+        ).fetchone()[0]
+
+        cust_debt = conn.execute("SELECT COALESCE(SUM(debt_balance), 0) FROM customers").fetchone()[0]
+        sup_debt = conn.execute("SELECT COALESCE(SUM(debt_balance), 0) FROM suppliers").fetchone()[0]
+
+        goods_rev = float(sales_agg["goods_revenue"])
+        design_rev = float(sales_agg["design_service_revenue"]) + float(repair_extra["repair_rev"])
+        net_rev = float(sales_agg["net_revenue"]) + float(repair_extra["repair_rev"])
+        cogs = float(sales_agg["cogs"]) + float(repair_extra["repair_cost"])
+        gross_profit = net_rev - cogs
+        net_profit = gross_profit + float(other_inc) - float(op_exp)
+
+        return {
+            "invoice_count": int(sales_agg["invoice_count"]),
+            "goods_revenue": goods_rev,
+            "design_service_revenue": design_rev,
+            "total_discount": float(sales_agg["total_discount"]),
+            "net_revenue": net_rev,
+            "cogs": cogs,
+            "gross_profit": gross_profit,
+            "other_income": float(other_inc),
+            "operating_expense": float(op_exp),
+            "net_profit": net_profit,
+            "inventory_value": float(inv_val),
+            "customer_receivable": float(cust_debt),
+            "supplier_payable": float(sup_debt),
+        }
+
+
+def get_dashboard_overview() -> Dict[str, Any]:
+    today = datetime.now().strftime("%Y-%m-%d")
+    month_start = datetime.now().strftime("%Y-%m-01")
+    today_rep = get_business_report(today, today)
+    month_rep = get_business_report(month_start, today)
+    funds = get_fund_balances()
+
+    with get_connection() as conn:
+        low_stock = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT sku, name, stock_qty, min_stock_qty, unit
+                FROM products
+                WHERE is_active = 1 AND tracking_type != 'SERVICE' AND stock_qty <= min_stock_qty
+                ORDER BY stock_qty ASC LIMIT 12
+                """
+            ).fetchall()
+        ]
+        active_projects = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT project_code, project_name, customer_name, total_quote_price, expected_profit, status, due_date
+                FROM projects
+                WHERE status IN ('DRAFT', 'QUOTED', 'IN_PROGRESS')
+                ORDER BY id DESC LIMIT 10
+                """
+            ).fetchall()
+        ]
+        pending_repairs = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT ticket_code, customer_name, device_model, status, promised_date, total_charge
+                FROM repair_tickets
+                WHERE status IN ('RECEIVED', 'REPAIRING', 'DONE')
+                ORDER BY id DESC LIMIT 10
+                """
+            ).fetchall()
+        ]
+
+        # Dữ liệu 7 ngày gần nhất vẽ biểu đồ trực quan
+        daily_series: List[Dict[str, Any]] = []
+        for offset in range(6, -1, -1):
+            d_str = (datetime.now() - timedelta(days=offset)).strftime("%Y-%m-%d")
+            row_d = conn.execute(
+                """
+                SELECT
+                    COALESCE(SUM(final_total), 0) AS rev,
+                    COALESCE(SUM(total_cost_amount), 0) AS cost,
+                    COALESCE(SUM(gross_profit), 0) AS prof
+                FROM sales_invoices
+                WHERE status = 'COMPLETED' AND substr(invoice_date, 1, 10) = ?
+                """,
+                (d_str,),
+            ).fetchone()
+            daily_series.append(
+                {
+                    "date": d_str[5:],
+                    "revenue": float(row_d["rev"]),
+                    "cost": float(row_d["cost"]),
+                    "profit": float(row_d["prof"]),
+                }
+            )
+
+    return {
+        "today": today_rep,
+        "month": month_rep,
+        "funds": funds,
+        "low_stock": low_stock,
+        "active_projects": active_projects,
+        "pending_repairs": pending_repairs,
+        "daily_series": daily_series,
+    }
