@@ -43,9 +43,11 @@ jobs:
           2. Bam dup ThanhLuongMobile.exe de chay. Khong can cai Python.
           3. Neu Windows hien 'Windows protected your PC':
              bam 'More info' -> 'Run anyway'.
-          4. Du lieu luu trong thu muc 'storage' canh file .exe.
-             Doi thu muc: muc 9 Bao cao & Cai dat -> Cai dat Thu muc Luu tru.
-          5. Them so dien thoai cua hang: muc 9 -> Cai dat Cua hang.
+          4. Lan dau mo: tao mat khau, nhap thong tin cua hang, tai khoan
+             ngan hang va thu muc sao luu (nen chon o khac hoac USB).
+          5. Du lieu luu trong thu muc 'storage' canh file .exe. Khi cap nhat
+             ban moi, GIU LAI thu muc 'storage' (chep de cac file con lai).
+          6. May in: Bao cao - Cai dat -> Cua hang va may in -> Kiem tra, In thu.
           "@ | Set-Content -Encoding UTF8 dist\ThanhLuongMobile\HUONG_DAN.txt
 
       - uses: actions/upload-artifact@v4

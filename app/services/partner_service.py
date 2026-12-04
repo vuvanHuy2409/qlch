@@ -6,6 +6,8 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from app.database.connection import get_connection, transaction
+from app.utils.text_format import clean_spaces, format_name
+from app.utils.vn_money import format_vnd
 
 
 def list_customers(search: str = "", debt_only: bool = False) -> List[Dict[str, Any]]:
@@ -23,7 +25,7 @@ def list_customers(search: str = "", debt_only: bool = False) -> List[Dict[str, 
 
 
 def save_customer(data: Dict[str, Any]) -> int:
-    name = (data.get("full_name") or "").strip()
+    name = format_name(data.get("full_name"))
     if not name:
         raise ValueError("Họ tên khách hàng không được để trống.")
     cid = data.get("id")
@@ -38,7 +40,7 @@ def save_customer(data: Dict[str, Any]) -> int:
                 """,
                 (
                     name,
-                    (data.get("phone") or "").strip(),
+                    clean_spaces(data.get("phone")),
                     (data.get("id_card_number") or "").strip(),
                     (data.get("email") or "").strip(),
                     (data.get("address") or "").strip(),
@@ -61,7 +63,7 @@ def save_customer(data: Dict[str, Any]) -> int:
             (
                 code,
                 name,
-                (data.get("phone") or "").strip(),
+                clean_spaces(data.get("phone")),
                 (data.get("id_card_number") or "").strip(),
                 (data.get("email") or "").strip(),
                 (data.get("address") or "").strip(),
@@ -89,11 +91,19 @@ def collect_customer_debt(
         cust = conn.execute("SELECT * FROM customers WHERE id = ?", (customer_id,)).fetchone()
         if not cust:
             raise ValueError("Không tìm thấy khách hàng.")
-        new_debt = max(0.0, float(cust["debt_balance"]) - amt)
+        debt = float(cust["debt_balance"])
+        if amt > debt + 0.5:
+            raise ValueError(f"Khách chỉ còn nợ {format_vnd(debt)}, không thể thu {format_vnd(amt)}.")
+        if channel == "BANK" and not bank_account_id:
+            raise ValueError("Vui lòng chọn Tài khoản Ngân hàng nhận tiền.")
+        new_debt = max(0.0, debt - amt)
         conn.execute("UPDATE customers SET debt_balance = ? WHERE id = ?", (new_debt, customer_id))
 
         cnt = conn.execute("SELECT COUNT(*) FROM cashbook_transactions").fetchone()[0] + 1
         tx_code = f"PTN-{datetime.now().strftime('%Y%m%d')}-{cnt:04d}"
+        while conn.execute("SELECT 1 FROM cashbook_transactions WHERE tx_code = ?", (tx_code,)).fetchone():
+            cnt += 1
+            tx_code = f"PTN-{datetime.now().strftime('%Y%m%d')}-{cnt:04d}"
         today = datetime.now().strftime("%Y-%m-%d %H:%M")
         conn.execute(
             """
@@ -134,7 +144,7 @@ def list_suppliers(search: str = "", debt_only: bool = False) -> List[Dict[str, 
 
 
 def save_supplier(data: Dict[str, Any]) -> int:
-    name = (data.get("name") or "").strip()
+    name = format_name(data.get("name"))
     if not name:
         raise ValueError("Tên nhà cung cấp không được để trống.")
     sid = data.get("id")
@@ -149,8 +159,8 @@ def save_supplier(data: Dict[str, Any]) -> int:
                 """,
                 (
                     name,
-                    (data.get("contact_person") or "").strip(),
-                    (data.get("phone") or "").strip(),
+                    format_name(data.get("contact_person")),
+                    clean_spaces(data.get("phone")),
                     (data.get("address") or "").strip(),
                     (data.get("bank_bin") or "").strip(),
                     (data.get("bank_name") or "").strip(),
@@ -176,8 +186,8 @@ def save_supplier(data: Dict[str, Any]) -> int:
             (
                 code,
                 name,
-                (data.get("contact_person") or "").strip(),
-                (data.get("phone") or "").strip(),
+                format_name(data.get("contact_person")),
+                clean_spaces(data.get("phone")),
                 (data.get("address") or "").strip(),
                 (data.get("bank_bin") or "").strip(),
                 (data.get("bank_name") or "").strip(),
@@ -206,11 +216,19 @@ def pay_supplier_debt(
         sup = conn.execute("SELECT * FROM suppliers WHERE id = ?", (supplier_id,)).fetchone()
         if not sup:
             raise ValueError("Không tìm thấy nhà cung cấp.")
-        new_debt = max(0.0, float(sup["debt_balance"]) - amt)
+        debt = float(sup["debt_balance"])
+        if amt > debt + 0.5:
+            raise ValueError(f"Chỉ còn nợ nhà cung cấp {format_vnd(debt)}, không thể trả {format_vnd(amt)}.")
+        if channel == "BANK" and not bank_account_id:
+            raise ValueError("Vui lòng chọn Tài khoản Ngân hàng chi tiền.")
+        new_debt = max(0.0, debt - amt)
         conn.execute("UPDATE suppliers SET debt_balance = ? WHERE id = ?", (new_debt, supplier_id))
 
         cnt = conn.execute("SELECT COUNT(*) FROM cashbook_transactions").fetchone()[0] + 1
         tx_code = f"PCN-{datetime.now().strftime('%Y%m%d')}-{cnt:04d}"
+        while conn.execute("SELECT 1 FROM cashbook_transactions WHERE tx_code = ?", (tx_code,)).fetchone():
+            cnt += 1
+            tx_code = f"PCN-{datetime.now().strftime('%Y%m%d')}-{cnt:04d}"
         today = datetime.now().strftime("%Y-%m-%d %H:%M")
         conn.execute(
             """
@@ -234,3 +252,37 @@ def pay_supplier_debt(
         if channel == "BANK" and bank_account_id:
             conn.execute("UPDATE bank_accounts SET current_balance = current_balance - ? WHERE id = ?", (amt, bank_account_id))
         return tx_code
+
+
+def get_supplier(supplier_id: int) -> Optional[Dict[str, Any]]:
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM suppliers WHERE id = ?", (supplier_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def delete_supplier(supplier_id: int) -> None:
+    with transaction() as conn:
+        row = conn.execute("SELECT debt_balance FROM suppliers WHERE id = ?", (supplier_id,)).fetchone()
+        if not row:
+            return
+        used = conn.execute("SELECT 1 FROM purchase_invoices WHERE supplier_id = ? LIMIT 1", (supplier_id,)).fetchone()
+        if used or float(row["debt_balance"]) > 0:
+            raise ValueError("Nhà cung cấp đã có phiếu nhập hoặc còn công nợ nên không thể xoá. Bạn vẫn có thể sửa thông tin.")
+        conn.execute("DELETE FROM suppliers WHERE id = ?", (supplier_id,))
+
+
+def get_customer(customer_id: int) -> Optional[Dict[str, Any]]:
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM customers WHERE id = ?", (customer_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def delete_customer(customer_id: int) -> None:
+    with transaction() as conn:
+        row = conn.execute("SELECT code, debt_balance FROM customers WHERE id = ?", (customer_id,)).fetchone()
+        if not row:
+            return
+        used = conn.execute("SELECT 1 FROM sales_invoices WHERE customer_id = ? LIMIT 1", (customer_id,)).fetchone()
+        if used or float(row["debt_balance"]) > 0 or row["code"] == "KH0000":
+            raise ValueError("Khách hàng đã có hoá đơn, còn công nợ hoặc là khách mặc định nên không thể xoá.")
+        conn.execute("DELETE FROM customers WHERE id = ?", (customer_id,))

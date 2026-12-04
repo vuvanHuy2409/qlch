@@ -25,6 +25,8 @@ from app.services.sales_service import (
 )
 from app.services.settings_service import get_shop_settings
 from app.ui.theme import ask_confirm, open_path_in_os, show_error, show_info
+from app.ui.widgets.date_filter import DateFilter
+from app.ui.widgets.export_button import ExportButton
 from app.utils.excel_engine import export_sales_invoice_excel
 from app.utils.printer_engine import open_tall_receipt_preview, render_receipt_qimage
 from app.utils.vn_money import format_vnd
@@ -43,25 +45,25 @@ class InvoicesHistoryView(QWidget):
 
         top = QHBoxLayout()
         self.inp_search = QLineEdit()
-        self.inp_search.setPlaceholderText("🔍 Tìm Mã Hoá đơn, Tên khách, SĐT hoặc số IMEI...")
+        self.inp_search.setPlaceholderText("Tìm mã, khách, SĐT, IMEI")
         self.inp_search.textChanged.connect(self.refresh_data)
 
         self.cmb_paper = QComboBox()
-        self.cmb_paper.addItem("Khổ K80 (80mm nhỏ dài)", "K80")
-        self.cmb_paper.addItem("Khổ K58 (58mm nhỏ)", "K58")
+        self.cmb_paper.addItem("Khổ K80", "K80")
+        self.cmb_paper.addItem("Khổ K58", "K58")
 
-        btn_print = QPushButton("🖨️ Xem & In Hoá Đơn (Khổ Nhỏ Dài)")
+        btn_print = QPushButton("Xem và in")
         btn_print.setProperty("variant", "primary")
         btn_print.clicked.connect(self._print_selected)
 
-        btn_copy = QPushButton("📋 Copy Ảnh Bill (Dán Zalo)")
+        btn_copy = QPushButton("Copy ảnh bill")
         btn_copy.setProperty("variant", "success")
         btn_copy.clicked.connect(self._copy_selected_image)
 
-        btn_excel = QPushButton("📊 Xuất Excel + QR")
+        btn_excel = QPushButton("Xuất Excel")
         btn_excel.clicked.connect(self._excel_selected)
 
-        btn_cancel = QPushButton("Huỷ Đơn & Hoàn Kho")
+        btn_cancel = QPushButton("Huỷ đơn")
         btn_cancel.setProperty("variant", "danger")
         btn_cancel.clicked.connect(self._cancel_selected)
 
@@ -72,6 +74,16 @@ class InvoicesHistoryView(QWidget):
         top.addWidget(btn_excel)
         top.addWidget(btn_cancel)
         root.addLayout(top)
+
+        filter_row = QHBoxLayout()
+        self.date_filter = DateFilter()
+        self.date_filter.changed.connect(self.refresh_data)
+        self.lbl_summary = QLabel("")
+        self.lbl_summary.setStyleSheet("font-weight:bold; color:#1e3a8a;")
+        filter_row.addWidget(self.date_filter)
+        filter_row.addStretch()
+        filter_row.addWidget(self.lbl_summary)
+        root.addLayout(filter_row)
 
         self.tbl_invoices = QTableWidget(0, 9)
         self.tbl_invoices.setHorizontalHeaderLabels(
@@ -84,8 +96,17 @@ class InvoicesHistoryView(QWidget):
         self.tbl_invoices.itemSelectionChanged.connect(self._load_items_detail)
         self.tbl_invoices.doubleClicked.connect(self._print_selected)
         root.addWidget(self.tbl_invoices, 2)
+        filter_row.addWidget(
+            ExportButton(
+                self.tbl_invoices,
+                "Danh sách hoá đơn bán",
+                "Xuất danh sách",
+                note=self.date_filter.describe,
+                extra=self._detail_sheet,
+            )
+        )
 
-        lbl_d = QLabel("Chi tiết sản phẩm trong hoá đơn đang chọn (Click đúp vào hoá đơn để mở Bill nhỏ dài):")
+        lbl_d = QLabel("Chi tiết hoá đơn")
         lbl_d.setStyleSheet("font-weight:bold; color:#1e3a8a;")
         root.addWidget(lbl_d)
 
@@ -95,11 +116,38 @@ class InvoicesHistoryView(QWidget):
         self.tbl_detail.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         root.addWidget(self.tbl_detail, 1)
 
+    def _detail_sheet(self):
+        rows = []
+        for r in range(self.tbl_invoices.rowCount()):
+            inv = get_sales_invoice_detail(int(self.tbl_invoices.item(r, 0).text()))
+            if inv["status"] == "CANCELLED":
+                continue
+            for it in inv["items"]:
+                rows.append([
+                    inv["invoice_code"], inv["invoice_date"], inv["customer_name"], it["item_name"],
+                    it["imei_display"], it["quantity"], it["unit"],
+                    format_vnd(it["unit_price"]), format_vnd(it["line_total"]),
+                ])
+        headers = ["Mã hoá đơn", "Ngày giờ", "Khách hàng", "Sản phẩm", "IMEI / Serial", "SL", "ĐVT", "Đơn giá", "Thành tiền"]
+        return "Chi tiết hàng bán", headers, rows
+
     def set_cost_hidden(self, hidden: bool) -> None:
         self.hide_cost = hidden
 
     def refresh_data(self) -> None:
-        rows = list_sales_invoices(search=self.inp_search.text())
+        shop_paper = get_shop_settings().get("default_paper_size")
+        if shop_paper != getattr(self, "_shop_paper", None):
+            # Theo khổ của máy in đã cài đặt; người dùng vẫn đổi tay được
+            self._shop_paper = shop_paper
+            if self.cmb_paper.findData(shop_paper) >= 0:
+                self.cmb_paper.setCurrentIndex(self.cmb_paper.findData(shop_paper))
+        d1, d2 = self.date_filter.date_range()
+        rows = list_sales_invoices(search=self.inp_search.text(), date_from=d1, date_to=d2)
+        done = [r for r in rows if r["status"] != "CANCELLED"]
+        self.lbl_summary.setText(
+            f"{len(done)} hoá đơn | Tổng: {format_vnd(sum(r['final_total'] for r in done))}"
+            f" | Còn nợ: {format_vnd(sum(r['debt_amount'] for r in done))}"
+        )
         self.tbl_invoices.setRowCount(len(rows))
         for i, r in enumerate(rows):
             self.tbl_invoices.setItem(i, 0, QTableWidgetItem(str(r["id"])))

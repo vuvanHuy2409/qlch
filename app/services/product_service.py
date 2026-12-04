@@ -21,6 +21,9 @@ def save_category(name: str, code: str = "", description: str = "", cat_id: Opti
         raise ValueError("Tên danh mục không được để trống.")
     clean_code = (code or f"DM-{datetime.now().strftime('%H%M%S')}").strip().upper()
     with transaction() as conn:
+        dup = conn.execute("SELECT name FROM categories WHERE code = ? AND id != ?", (clean_code, cat_id or 0)).fetchone()
+        if dup:
+            raise ValueError(f"Mã danh mục '{clean_code}' đã dùng cho '{dup['name']}'.")
         if cat_id:
             conn.execute(
                 "UPDATE categories SET code = ?, name = ?, description = ? WHERE id = ?",
@@ -28,7 +31,8 @@ def save_category(name: str, code: str = "", description: str = "", cat_id: Opti
             )
             return int(cat_id)
         cur = conn.execute(
-            "INSERT INTO categories (code, name, description) VALUES (?, ?, ?)",
+            "INSERT INTO categories (code, name, description, sort_order) "
+            "VALUES (?, ?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM categories))",
             (clean_code, clean_name, description.strip()),
         )
         return int(cur.lastrowid)
@@ -78,7 +82,7 @@ def list_products(
         conds.append("p.tracking_type = ?")
         params.append(tracking_type)
     if low_stock_only:
-        conds.append("p.tracking_type != 'SERVICE' AND p.stock_qty <= p.min_stock_qty")
+        conds.append("p.tracking_type != 'SERVICE' AND p.min_stock_qty > 0 AND p.stock_qty <= p.min_stock_qty")
     if search.strip():
         kw = f"%{search.strip()}%"
         conds.append(
@@ -135,9 +139,22 @@ def save_product(data: Dict[str, Any]) -> int:
 
     with transaction() as conn:
         sku = (data.get("sku") or "").strip().upper() or _generate_sku(conn)
+        dup = conn.execute("SELECT name FROM products WHERE sku = ? AND id != ?", (sku, prod_id or 0)).fetchone()
+        if dup:
+            raise ValueError(f"Mã SKU '{sku}' đã được dùng cho sản phẩm '{dup['name']}'.")
         if prod_id:
             old = conn.execute("SELECT stock_qty, tracking_type FROM products WHERE id = ?", (prod_id,)).fetchone()
-            final_stock = float(old["stock_qty"]) if (old and tracking == "IMEI") else stock_qty
+            if old and old["tracking_type"] != tracking:
+                used = conn.execute(
+                    """SELECT 1 FROM sales_items WHERE product_id = ?
+                       UNION SELECT 1 FROM purchase_items WHERE product_id = ?
+                       UNION SELECT 1 FROM product_imeis WHERE product_id = ?""",
+                    (prod_id, prod_id, prod_id),
+                ).fetchone()
+                if used:
+                    raise ValueError("Sản phẩm đã có phát sinh nhập/xuất nên không thể đổi Phương thức quản lý.")
+            # Sửa thông tin không được làm thay đổi tồn kho (dùng 'Cân bằng Tồn kho' hoặc phiếu nhập)
+            final_stock = 0.0 if (tracking == "SERVICE" or not old) else float(old["stock_qty"])
             conn.execute(
                 """
                 UPDATE products
@@ -244,6 +261,8 @@ def list_imeis(
     product_id: Optional[int] = None,
     status: str = "",
     search: str = "",
+    date_from: str = "",
+    date_to: str = "",
 ) -> List[Dict[str, Any]]:
     conds: List[str] = []
     params: List[Any] = []
@@ -257,6 +276,12 @@ def list_imeis(
         kw = f"%{search.strip()}%"
         conds.append("(im.imei_1 LIKE ? OR im.imei_2 LIKE ? OR im.serial_number LIKE ? OR p.name LIKE ? OR p.sku LIKE ?)")
         params.extend([kw, kw, kw, kw, kw])
+    if date_from:
+        conds.append("date(im.imported_at, 'localtime') >= ?")
+        params.append(date_from)
+    if date_to:
+        conds.append("date(im.imported_at, 'localtime') <= ?")
+        params.append(date_to)
 
     where_sql = ("WHERE " + " AND ".join(conds)) if conds else ""
     sql = f"""
@@ -283,6 +308,8 @@ def add_imei_direct(data: Dict[str, Any]) -> int:
             raise ValueError("Sản phẩm không tồn tại.")
         cost = float(data.get("cost_price", p["cost_price"]) or p["cost_price"])
         sell_sug = float(data.get("sell_price_suggest", p["retail_price"]) or p["retail_price"])
+        if conn.execute("SELECT 1 FROM product_imeis WHERE imei_1 = ?", (imei_1,)).fetchone():
+            raise ValueError(f"Mã IMEI '{imei_1}' đã tồn tại trong hệ thống.")
         cur = conn.execute(
             """
             INSERT INTO product_imeis (
@@ -302,7 +329,7 @@ def add_imei_direct(data: Dict[str, Any]) -> int:
                 int(data.get("battery_health", 100) or 100),
                 cost,
                 sell_sug,
-                int(data.get("warranty_months", p["warranty_months"]) or 6),
+                int(data["warranty_months"] if data.get("warranty_months") is not None else (6 if p["warranty_months"] is None else p["warranty_months"])),
                 (data.get("notes") or "").strip(),
             ),
         )
@@ -322,7 +349,7 @@ def bulk_import_products(rows: List[Dict[str, Any]]) -> int:
             if cat_name and not cat_id:
                 c_cur = conn.execute(
                     "INSERT INTO categories (code, name) VALUES (?, ?)",
-                    (f"DM-{len(cat_map) + 10:02d}", cat_name),
+                    (f"DM-{datetime.now().strftime('%y%m%d%H%M%S')}-{len(cat_map)}", cat_name),
                 )
                 cat_id = int(c_cur.lastrowid)
                 cat_map[cat_name.lower()] = cat_id
@@ -386,3 +413,57 @@ def bulk_import_products(rows: List[Dict[str, Any]]) -> int:
                 )
             count += 1
     return count
+
+
+def delete_category(cat_id: int) -> None:
+    with transaction() as conn:
+        used = conn.execute(
+            "SELECT COUNT(*) FROM products WHERE category_id = ? AND is_active = 1", (cat_id,)
+        ).fetchone()[0]
+        if used:
+            raise ValueError(f"Danh mục còn {used} sản phẩm. Hãy chuyển hoặc xoá các sản phẩm đó trước.")
+        conn.execute("DELETE FROM categories WHERE id = ?", (cat_id,))
+
+
+def _editable_imei(conn: sqlite3.Connection, imei_id: int) -> sqlite3.Row:
+    row = conn.execute("SELECT * FROM product_imeis WHERE id = ?", (imei_id,)).fetchone()
+    if not row:
+        raise ValueError("Không tìm thấy máy.")
+    if row["status"] != "IN_STOCK":
+        raise ValueError("Chỉ sửa / xoá được máy đang ở trong kho (máy đã bán hoặc đang giữ thì không).")
+    return row
+
+
+def update_imei(imei_id: int, data: Dict[str, Any]) -> None:
+    imei_1 = (data.get("imei_1") or "").strip()
+    if not imei_1:
+        raise ValueError("Số IMEI / Serial không được để trống.")
+    with transaction() as conn:
+        _editable_imei(conn, imei_id)
+        if conn.execute("SELECT 1 FROM product_imeis WHERE imei_1 = ? AND id != ?", (imei_1, imei_id)).fetchone():
+            raise ValueError(f"Mã IMEI '{imei_1}' đã tồn tại trong hệ thống.")
+        conn.execute(
+            """UPDATE product_imeis SET imei_1 = ?, color = ?, storage = ?, condition_grade = ?,
+                   battery_health = ?, sell_price_suggest = ?, warranty_months = ?, notes = ?
+               WHERE id = ?""",
+            (
+                imei_1,
+                (data.get("color") or "").strip(),
+                (data.get("storage") or "").strip(),
+                (data.get("condition_grade") or "").strip(),
+                int(data.get("battery_health", 100)),
+                float(data.get("sell_price_suggest", 0) or 0),
+                int(data.get("warranty_months", 0)),
+                (data.get("notes") or "").strip(),
+                imei_id,
+            ),
+        )
+
+
+def delete_imei(imei_id: int) -> None:
+    with transaction() as conn:
+        row = _editable_imei(conn, imei_id)
+        if row["purchase_invoice_id"]:
+            raise ValueError("Máy này nhập theo phiếu nhập. Hãy huỷ phiếu nhập để kho và công nợ khớp nhau.")
+        conn.execute("DELETE FROM product_imeis WHERE id = ?", (imei_id,))
+        sync_product_imei_stock(conn, int(row["product_id"]))

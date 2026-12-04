@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.services.product_service import list_categories, list_imeis, list_products
+from app.services.product_service import get_product, list_categories, list_imeis, list_products
 from app.services.sales_service import create_sales_invoice
 from app.services.settings_service import get_bank_account, get_shop_settings, list_bank_accounts
 from app.ui.theme import make_money_spinbox, open_path_in_os, show_error, show_info
@@ -68,17 +68,18 @@ class PosSalesView(QWidget):
         l_lay.setContentsMargins(0, 0, 6, 0)
         l_lay.setSpacing(8)
 
-        lbl_step1 = QLabel("BƯỚC 1: CHỌN SẢN PHẨM ĐIỆN TỬ CẦN BÁN")
+        lbl_step1 = QLabel("SẢN PHẨM")
         lbl_step1.setStyleSheet("font-size:14px; font-weight:bold; color:#1e3a8a;")
         l_lay.addWidget(lbl_step1)
 
         filter_bar = QHBoxLayout()
         self.inp_search = QLineEdit()
-        self.inp_search.setPlaceholderText("🔍 Tìm tên máy, đồ điện tử, mã SP hoặc IMEI...")
+        self.inp_search.setPlaceholderText("Tìm tên, mã, IMEI")
         self.inp_search.textChanged.connect(self._load_catalog)
 
         self.cmb_cat = QComboBox()
-        self.cmb_cat.setMinimumWidth(150)
+        self.cmb_cat.setMinimumContentsLength(7)
+        self.cmb_cat.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.cmb_cat.currentIndexChanged.connect(self._load_catalog)
 
         filter_bar.addWidget(self.inp_search, 2)
@@ -86,26 +87,27 @@ class PosSalesView(QWidget):
         l_lay.addLayout(filter_bar)
 
         self.tbl_catalog = QTableWidget(0, 5)
-        self.tbl_catalog.setHorizontalHeaderLabels(["ID", "Tên Sản phẩm / Thiết bị", "Tồn", "Giá bán", "Chọn"])
+        self.tbl_catalog.setHorizontalHeaderLabels(["ID", "Tên sản phẩm", "Tồn", "Giá bán", "Chọn"])
         self.tbl_catalog.setColumnHidden(0, True)
         self.tbl_catalog.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.tbl_catalog.setColumnWidth(2, 55)
-        self.tbl_catalog.setColumnWidth(3, 110)
-        self.tbl_catalog.setColumnWidth(4, 78)
+        self.tbl_catalog.setColumnWidth(2, 38)
+        self.tbl_catalog.setColumnWidth(3, 90)
+        self.tbl_catalog.setColumnWidth(4, 60)
         self.tbl_catalog.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.tbl_catalog.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.tbl_catalog.doubleClicked.connect(self._on_catalog_row_activated)
+        col_left.setMinimumWidth(360)
         l_lay.addWidget(self.tbl_catalog, 1)
 
         # Khung bán nhanh 1 món ngoài kho (cực tiện khi bán nhanh 1 món đồ điện tử bất kỳ)
-        quick_box = QGroupBox("Hoặc Nhập nhanh 1 Sản phẩm / Dịch vụ bất kỳ vào đơn")
+        quick_box = QGroupBox("Hàng ngoài kho")
         q_lay = QVBoxLayout(quick_box)
         q_row1 = QHBoxLayout()
         self.inp_quick_name = QLineEdit()
-        self.inp_quick_name.setPlaceholderText("Tên sản phẩm / thiết bị điện tử...")
+        self.inp_quick_name.setPlaceholderText("Tên hàng")
         self.inp_quick_imei = QLineEdit()
-        self.inp_quick_imei.setPlaceholderText("IMEI / Serial (nếu có)")
-        self.inp_quick_imei.setMaximumWidth(150)
+        self.inp_quick_imei.setPlaceholderText("IMEI")
+        self.inp_quick_imei.setMaximumWidth(120)
         q_row1.addWidget(self.inp_quick_name, 2)
         q_row1.addWidget(self.inp_quick_imei, 1)
 
@@ -115,16 +117,16 @@ class PosSalesView(QWidget):
         self.spn_quick_bh.setRange(0, 60)
         self.spn_quick_bh.setValue(6)
         self.spn_quick_bh.setSuffix(" tháng BH")
-        btn_quick_add = QPushButton("+ Đưa vào Đơn")
+        btn_quick_add = QPushButton("Thêm vào đơn")
         btn_quick_add.setProperty("variant", "primary")
         btn_quick_add.clicked.connect(self._add_quick_custom_product)
 
         q_row2.addWidget(QLabel("Giá bán:"))
         q_row2.addWidget(self.spn_quick_price, 1)
-        q_row2.addWidget(self.spn_quick_bh)
-        q_row2.addWidget(btn_quick_add)
         q_lay.addLayout(q_row1)
         q_lay.addLayout(q_row2)
+        q_lay.addWidget(self.spn_quick_bh)
+        q_lay.addWidget(btn_quick_add)
         l_lay.addWidget(quick_box)
 
         # =====================================================================
@@ -136,9 +138,9 @@ class PosSalesView(QWidget):
         m_lay.setSpacing(8)
 
         hdr_mid = QHBoxLayout()
-        lbl_step2 = QLabel("BƯỚC 2: KIỂM TRA ĐƠN & XUẤT HOÁ ĐƠN")
+        lbl_step2 = QLabel("ĐƠN HÀNG")
         lbl_step2.setStyleSheet("font-size:14px; font-weight:bold; color:#1e3a8a;")
-        btn_clear = QPushButton("Làm mới đơn")
+        btn_clear = QPushButton("Làm mới")
         btn_clear.clicked.connect(self.clear_order)
         hdr_mid.addWidget(lbl_step2)
         hdr_mid.addStretch()
@@ -146,12 +148,12 @@ class PosSalesView(QWidget):
         m_lay.addLayout(hdr_mid)
 
         self.tbl_cart = QTableWidget(0, 5)
-        self.tbl_cart.setHorizontalHeaderLabels(["Sản phẩm / Thiết bị", "SL", "Đơn giá bán", "BH (Tháng)", "Xoá"])
+        self.tbl_cart.setHorizontalHeaderLabels(["Sản phẩm", "SL", "Đơn giá bán", "BH", "Xoá"])
         self.tbl_cart.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.tbl_cart.setColumnWidth(1, 50)
-        self.tbl_cart.setColumnWidth(2, 115)
-        self.tbl_cart.setColumnWidth(3, 78)
-        self.tbl_cart.setColumnWidth(4, 58)
+        self.tbl_cart.setColumnWidth(1, 38)
+        self.tbl_cart.setColumnWidth(2, 100)
+        self.tbl_cart.setColumnWidth(3, 40)
+        self.tbl_cart.setColumnWidth(4, 62)
         self.tbl_cart.itemChanged.connect(self._on_cart_edited)
         m_lay.addWidget(self.tbl_cart, 1)
 
@@ -164,32 +166,29 @@ class PosSalesView(QWidget):
 
         cust_row = QHBoxLayout()
         self.inp_cust_name = QLineEdit()
-        self.inp_cust_name.setPlaceholderText("Tên khách (Mặc định: Khách lẻ)")
+        self.inp_cust_name.setPlaceholderText("Tên khách")
         self.inp_cust_name.textChanged.connect(self._schedule_preview)
         self.inp_cust_phone = QLineEdit()
-        self.inp_cust_phone.setPlaceholderText("Số điện thoại khách")
+        self.inp_cust_phone.setPlaceholderText("SĐT")
         self.inp_cust_phone.textChanged.connect(self._schedule_preview)
         cust_row.addWidget(self.inp_cust_name, 3)
         cust_row.addWidget(self.inp_cust_phone, 2)
 
-        fee_row = QHBoxLayout()
         self.spn_extra_fee = make_money_spinbox()
         self.spn_extra_fee.valueChanged.connect(self._recalc_and_preview)
         self.spn_discount = make_money_spinbox()
         self.spn_discount.valueChanged.connect(self._recalc_and_preview)
-        fee_row.addWidget(QLabel("Phụ phí/Lắp đặt:"))
-        fee_row.addWidget(self.spn_extra_fee, 1)
-        fee_row.addWidget(QLabel("Giảm giá:"))
-        fee_row.addWidget(self.spn_discount, 1)
 
         self.cmb_bank = QComboBox()
+        self.cmb_bank.setMinimumContentsLength(10)
+        self.cmb_bank.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.cmb_bank.currentIndexChanged.connect(self._schedule_preview)
 
         # 3 Nút radio chọn kiểu thanh toán trực quan
         pm_row = QHBoxLayout()
-        self.rad_qr = QRadioButton("Chuyển khoản QR")
+        self.rad_qr = QRadioButton("CK QR")
         self.rad_cash = QRadioButton("Tiền mặt")
-        self.rad_debt = QRadioButton("Ghi nợ / Trả 1 phần")
+        self.rad_debt = QRadioButton("Ghi nợ")
         self.rad_qr.setChecked(True)
         self.pm_group = QButtonGroup(self)
         for rb in (self.rad_qr, self.rad_cash, self.rad_debt):
@@ -210,12 +209,13 @@ class PosSalesView(QWidget):
         self.w_partial.setVisible(False)
 
         self.inp_notes = QLineEdit()
-        self.inp_notes.setPlaceholderText("Ghi chú in trên hoá đơn (nếu có)...")
+        self.inp_notes.setPlaceholderText("")
         self.inp_notes.textChanged.connect(self._schedule_preview)
 
         p_form.addRow("Khách hàng:", cust_row)
-        p_form.addRow("Điều chỉnh:", fee_row)
-        p_form.addRow("Ngân hàng QR:", self.cmb_bank)
+        p_form.addRow("Phụ phí:", self.spn_extra_fee)
+        p_form.addRow("Giảm giá:", self.spn_discount)
+        p_form.addRow("Ngân hàng:", self.cmb_bank)
         p_form.addRow("Thanh toán:", pm_row)
         p_form.addRow("", self.w_partial)
         p_form.addRow("Ghi chú:", self.inp_notes)
@@ -240,7 +240,7 @@ class PosSalesView(QWidget):
         m_lay.addWidget(total_banner)
 
         # Nút xuất hoá đơn to, dễ bấm
-        btn_print_big = QPushButton("🖨️  XUẤT & IN HOÁ ĐƠN (KHỔ NHỎ DÀI + QR)")
+        btn_print_big = QPushButton("In hoá đơn")
         btn_print_big.setProperty("variant", "primary")
         btn_print_big.setMinimumHeight(44)
         btn_print_big.setStyleSheet("font-size:14px; font-weight:bold;")
@@ -248,12 +248,12 @@ class PosSalesView(QWidget):
         m_lay.addWidget(btn_print_big)
 
         sub_btns = QHBoxLayout()
-        btn_copy_zalo = QPushButton("📋 Lưu & Copy Ảnh Bill (Gửi Zalo)")
+        btn_copy_zalo = QPushButton("Copy ảnh bill")
         btn_copy_zalo.setProperty("variant", "success")
         btn_copy_zalo.setMinimumHeight(36)
         btn_copy_zalo.clicked.connect(lambda: self._checkout(mode="COPY_IMAGE"))
 
-        btn_excel = QPushButton("📊 Lưu & Xuất Excel")
+        btn_excel = QPushButton("Xuất Excel")
         btn_excel.setMinimumHeight(36)
         btn_excel.clicked.connect(lambda: self._checkout(mode="EXCEL"))
 
@@ -265,18 +265,18 @@ class PosSalesView(QWidget):
         # CỘT 3 (PHẢI): XEM TRƯỚC TRỰC TIẾP TỜ HOÁ ĐƠN NHỎ DÀI (LIVE RECEIPT)
         # =====================================================================
         col_right = QWidget()
-        col_right.setMinimumWidth(385)
-        col_right.setMaximumWidth(425)
+        col_right.setMinimumWidth(300)
+        col_right.setMaximumWidth(420)
         r_lay = QVBoxLayout(col_right)
         r_lay.setContentsMargins(4, 0, 0, 0)
         r_lay.setSpacing(6)
 
         hdr_r = QHBoxLayout()
-        lbl_prev = QLabel("XEM TRƯỚC HOÁ ĐƠN KHỔ NHỎ DÀI")
+        lbl_prev = QLabel("HOÁ ĐƠN")
         lbl_prev.setStyleSheet("font-size:13px; font-weight:bold; color:#0f172a;")
         self.cmb_paper = QComboBox()
-        self.cmb_paper.addItem("Khổ K80 (80mm chuẩn)", "K80")
-        self.cmb_paper.addItem("Khổ K58 (58mm nhỏ)", "K58")
+        self.cmb_paper.addItem("Khổ K80", "K80")
+        self.cmb_paper.addItem("Khổ K58", "K58")
         self.cmb_paper.currentIndexChanged.connect(self._schedule_preview)
         hdr_r.addWidget(lbl_prev)
         hdr_r.addStretch()
@@ -289,6 +289,7 @@ class PosSalesView(QWidget):
         split.addWidget(col_left)
         split.addWidget(col_mid)
         split.addWidget(col_right)
+        split.setChildrenCollapsible(False)
         split.setStretchFactor(0, 4)
         split.setStretchFactor(1, 5)
         split.setStretchFactor(2, 4)
@@ -314,6 +315,12 @@ class PosSalesView(QWidget):
         self._refresh_cart_table()
 
     def refresh_data(self) -> None:
+        shop_paper = get_shop_settings().get("default_paper_size")
+        if shop_paper != getattr(self, "_shop_paper", None):
+            # Theo khổ của máy in đã cài đặt; người dùng vẫn đổi tay được
+            self._shop_paper = shop_paper
+            if self.cmb_paper.findData(shop_paper) >= 0:
+                self.cmb_paper.setCurrentIndex(self.cmb_paper.findData(shop_paper))
         cur_cat = self.cmb_cat.currentData()
         self.cmb_cat.blockSignals(True)
         self.cmb_cat.clear()
@@ -345,6 +352,8 @@ class PosSalesView(QWidget):
             search=self.inp_search.text(),
             category_id=self.cmb_cat.currentData(),
         )
+        # Hàng còn tồn và dịch vụ lên đầu, mặt hàng chưa nhập kho xuống cuối
+        rows.sort(key=lambda p: p["tracking_type"] != "SERVICE" and p["stock_qty"] <= 0)
         self.catalog_map = {p["id"]: p for p in rows}
         self.tbl_catalog.setRowCount(len(rows))
         for i, p in enumerate(rows):
@@ -354,7 +363,7 @@ class PosSalesView(QWidget):
             self.tbl_catalog.setItem(i, 2, QTableWidgetItem(stock_txt))
             self.tbl_catalog.setItem(i, 3, QTableWidgetItem(format_vnd(p["retail_price"])))
 
-            btn_pick = QPushButton("+ Bán")
+            btn_pick = QPushButton("Bán")
             btn_pick.setProperty("variant", "primary")
             btn_pick.clicked.connect(lambda _, pid=p["id"]: self._pick_product_by_id(pid))
             self.tbl_catalog.setCellWidget(i, 4, btn_pick)
@@ -401,7 +410,7 @@ class PosSalesView(QWidget):
                     "quantity": 1.0,
                     "unit_cost": float(sel_im["cost_price"]),
                     "unit_price": float(sel_im["sell_price_suggest"] or price),
-                    "warranty_months": int(sel_im["warranty_months"] or prod["warranty_months"] or 6),
+                    "warranty_months": int(6 if sel_im["warranty_months"] is None else sel_im["warranty_months"]),
                 }
             )
         else:
@@ -410,6 +419,9 @@ class PosSalesView(QWidget):
                 return
             for ex in self.cart:
                 if ex.get("product_id") == pid and prod["tracking_type"] == "QUANTITY":
+                    if ex["quantity"] + 1 > float(prod["stock_qty"]):
+                        show_error(self, "Không đủ tồn kho", f"'{prod['name']}' chỉ còn {prod['stock_qty']:g} trong kho.")
+                        return
                     ex["quantity"] += 1.0
                     self._refresh_cart_table()
                     return
@@ -437,7 +449,7 @@ class PosSalesView(QWidget):
         imei_txt = self.inp_quick_imei.text().strip()
         self.cart.append(
             {
-                "item_type": "DESIGN_SERVICE",
+                "item_type": "PRODUCT",
                 "product_id": None,
                 "imei_id": None,
                 "imei_display": imei_txt,
@@ -478,7 +490,7 @@ class PosSalesView(QWidget):
             self.tbl_cart.setItem(idx, 3, c_bh)
             self.tbl_cart.setRowHeight(idx, 42 if it.get("imei_display") else 32)
 
-            btn_rm = QPushButton("✕")
+            btn_rm = QPushButton("Xoá")
             btn_rm.setProperty("variant", "danger")
             btn_rm.clicked.connect(lambda _, r=idx: self._remove_cart_item(r))
             self.tbl_cart.setCellWidget(idx, 4, btn_rm)
@@ -494,7 +506,13 @@ class PosSalesView(QWidget):
             return
         row_d = self.cart[r]
         if c == 1 and not row_d.get("imei_id"):
-            row_d["quantity"] = max(1.0, parse_money(item.text()) or 1.0)
+            qty = max(1.0, parse_money(item.text()) or 1.0)
+            prod = get_product(row_d["product_id"]) if row_d.get("product_id") else None
+            if prod and prod["tracking_type"] == "QUANTITY" and qty > float(prod["stock_qty"]):
+                qty = max(1.0, float(prod["stock_qty"]))
+                message = f"'{prod['name']}' chỉ còn {prod['stock_qty']:g} trong kho."
+                QTimer.singleShot(0, lambda: show_info(self, "Không đủ tồn kho", message))
+            row_d["quantity"] = qty
         elif c == 2:
             row_d["unit_price"] = max(0.0, parse_money(item.text()))
         elif c == 3:

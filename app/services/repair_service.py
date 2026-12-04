@@ -44,6 +44,10 @@ def save_repair_ticket(data: Dict[str, Any]) -> Dict[str, Any]:
             old = conn.execute("SELECT paid_amount, ticket_code FROM repair_tickets WHERE id = ?", (tid,)).fetchone()
             old_paid = float(old["paid_amount"]) if old else 0.0
             tcode = old["ticket_code"] if old else ""
+            if paid_amount < old_paid:
+                raise ValueError(
+                    "Không giảm được số tiền đã thu vì Sổ quỹ đã ghi nhận. Nếu nhập sai, hãy xoá phiếu rồi lập lại."
+                )
             conn.execute(
                 """
                 UPDATE repair_tickets
@@ -168,7 +172,7 @@ def save_repair_ticket(data: Dict[str, Any]) -> Dict[str, Any]:
     return get_repair_ticket(target_id)
 
 
-def list_repair_tickets(search: str = "", status: str = "") -> List[Dict[str, Any]]:
+def list_repair_tickets(search: str = "", status: str = "", date_from: str = "", date_to: str = "") -> List[Dict[str, Any]]:
     conds: List[str] = []
     params: List[Any] = []
     if status:
@@ -178,6 +182,12 @@ def list_repair_tickets(search: str = "", status: str = "") -> List[Dict[str, An
         kw = f"%{search.strip()}%"
         conds.append("(ticket_code LIKE ? OR customer_name LIKE ? OR customer_phone LIKE ? OR device_model LIKE ? OR imei_serial LIKE ?)")
         params.extend([kw, kw, kw, kw, kw])
+    if date_from:
+        conds.append("substr(received_date, 1, 10) >= ?")
+        params.append(date_from)
+    if date_to:
+        conds.append("substr(received_date, 1, 10) <= ?")
+        params.append(date_to)
     where_sql = ("WHERE " + " AND ".join(conds)) if conds else ""
     with get_connection() as conn:
         return [dict(r) for r in conn.execute(f"SELECT * FROM repair_tickets {where_sql} ORDER BY id DESC", params).fetchall()]
@@ -193,3 +203,23 @@ def get_repair_ticket(ticket_id: int) -> Dict[str, Any]:
             b = conn.execute("SELECT * FROM bank_accounts WHERE id = ?", (d["bank_account_id"],)).fetchone()
             d["bank_account"] = dict(b) if b else None
         return d
+
+
+def delete_repair_ticket(ticket_id: int) -> None:
+    """Xoá phiếu và hoàn tác mọi khoản tiền phiếu đã ghi vào Sổ quỹ / tài khoản."""
+    with transaction() as conn:
+        txs = conn.execute(
+            "SELECT * FROM cashbook_transactions WHERE reference_type = 'REPAIR_TICKET' AND reference_id = ?",
+            (ticket_id,),
+        ).fetchall()
+        for tx in txs:
+            if tx["channel"] == "BANK" and tx["bank_account_id"]:
+                conn.execute(
+                    "UPDATE bank_accounts SET current_balance = current_balance - ? WHERE id = ?",
+                    (tx["amount"], tx["bank_account_id"]),
+                )
+        conn.execute(
+            "DELETE FROM cashbook_transactions WHERE reference_type = 'REPAIR_TICKET' AND reference_id = ?",
+            (ticket_id,),
+        )
+        conn.execute("DELETE FROM repair_tickets WHERE id = ?", (ticket_id,))

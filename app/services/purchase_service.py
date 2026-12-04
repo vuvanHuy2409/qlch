@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from app.database.connection import get_connection, transaction
 from app.services.product_service import sync_product_imei_stock
+from app.utils.text_format import clean_spaces, format_name
 
 
 def _next_purchase_code(conn: Any) -> str:
@@ -49,21 +50,38 @@ def create_purchase_invoice(payload: Dict[str, Any]) -> Dict[str, Any]:
         total_units += qty
 
     total_amount = max(0.0, subtotal - discount + shipping_fee)
+    if paid_cash + paid_bank > total_amount + 0.5:
+        raise ValueError("Tiền mặt + Chuyển khoản đang lớn hơn Tổng giá trị phiếu nhập. Vui lòng kiểm tra lại số tiền chi.")
+    if paid_bank > 0 and not bank_account_id:
+        raise ValueError("Có chi Chuyển khoản nhưng chưa chọn Tài khoản Ngân hàng.")
     paid_total = min(total_amount, paid_cash + paid_bank)
     debt_amount = max(0.0, total_amount - paid_total)
     ship_per_unit = (shipping_fee / total_units) if total_units > 0 else 0.0
 
+    if import_type == "TRADE_IN":
+        supplier_id = None
+        if not clean_spaces(payload.get("seller_name")):
+            raise ValueError("Thu mua máy cũ: vui lòng nhập Tên người bán.")
+        if debt_amount > 0.5:
+            raise ValueError("Thu mua máy cũ phải thanh toán đủ (hệ thống không theo dõi nợ khách bán máy).")
+    elif debt_amount > 0.5 and not supplier_id:
+        raise ValueError("Phiếu còn nợ: vui lòng chọn Nhà cung cấp để theo dõi công nợ.")
+
     with transaction() as conn:
         inv_code = _next_purchase_code(conn)
-        seller_name = (payload.get("seller_name") or "").strip()
-        seller_phone = (payload.get("seller_phone") or "").strip()
+        seller_name = format_name(payload.get("seller_name"))
+        seller_phone = clean_spaces(payload.get("seller_phone"))
         seller_cccd = (payload.get("seller_id_card") or "").strip()
 
-        if supplier_id and not seller_name:
-            sup_row = conn.execute("SELECT name, phone FROM suppliers WHERE id = ?", (supplier_id,)).fetchone()
-            if sup_row:
-                seller_name = sup_row["name"]
-                seller_phone = seller_phone or sup_row["phone"]
+        # seller_name = người giao/bán; tên Nhà cung cấp lấy riêng từ bảng suppliers
+        partner_name = seller_name
+        if supplier_id:
+            sup_row = conn.execute("SELECT name, contact_person, phone FROM suppliers WHERE id = ?", (supplier_id,)).fetchone()
+            if not sup_row:
+                raise ValueError("Nhà cung cấp không tồn tại.")
+            partner_name = sup_row["name"]
+            seller_name = seller_name or sup_row["contact_person"]
+            seller_phone = seller_phone or sup_row["phone"]
 
         pay_method = payload.get("payment_method") or ("DEBT" if paid_total == 0 else ("BANK_QR" if paid_bank > 0 and paid_cash == 0 else ("MIXED" if paid_bank > 0 and paid_cash > 0 else "CASH")))
 
@@ -140,7 +158,7 @@ def create_purchase_invoice(payload: Dict[str, Any]) -> Dict[str, Any]:
                             purchase_id,
                             supplier_id,
                             f"{seller_name} - {seller_phone} - CCCD:{seller_cccd}" if import_type == "TRADE_IN" else "",
-                            int(prod["warranty_months"] or 6),
+                            int(6 if prod["warranty_months"] is None else prod["warranty_months"]),
                             (it.get("notes") or "").strip(),
                         ),
                     )
@@ -196,7 +214,7 @@ def create_purchase_invoice(payload: Dict[str, Any]) -> Dict[str, Any]:
                 INSERT INTO stock_movements (product_id, movement_type, qty_before, qty_change, qty_after, unit_cost, reference_code, note)
                 VALUES (?, 'PURCHASE_IN', ?, ?, ?, ?, ?, ?)
                 """,
-                (prod_id, old_qty, qty, new_qty, effective_cost, inv_code, f"Nhập hàng {seller_name}"),
+                (prod_id, old_qty, qty, new_qty, effective_cost, inv_code, f"Nhập hàng {partner_name}"),
             )
 
         if supplier_id:
@@ -219,7 +237,7 @@ def create_purchase_invoice(payload: Dict[str, Any]) -> Dict[str, Any]:
                     reference_type, reference_id, reference_code, counterparty_name, description, tx_date
                 ) VALUES (?, 'EXPENSE', 'PURCHASE', 'CASH', ?, 'PURCHASE_INVOICE', ?, ?, ?, ?, ?)
                 """,
-                (f"PC-{inv_code}-TM", paid_cash, purchase_id, inv_code, seller_name, f"Chi tiền mặt nhập hàng {inv_code}", invoice_date),
+                (f"PC-{inv_code}-TM", paid_cash, purchase_id, inv_code, partner_name, f"Chi tiền mặt nhập hàng {inv_code}", invoice_date),
             )
         if paid_bank > 0:
             conn.execute(
@@ -229,7 +247,7 @@ def create_purchase_invoice(payload: Dict[str, Any]) -> Dict[str, Any]:
                     reference_type, reference_id, reference_code, counterparty_name, description, tx_date
                 ) VALUES (?, 'EXPENSE', 'PURCHASE', 'BANK', ?, ?, 'PURCHASE_INVOICE', ?, ?, ?, ?, ?)
                 """,
-                (f"PC-{inv_code}-CK", bank_account_id, paid_bank, purchase_id, inv_code, seller_name, f"Chuyển khoản nhập hàng {inv_code}", invoice_date),
+                (f"PC-{inv_code}-CK", bank_account_id, paid_bank, purchase_id, inv_code, partner_name, f"Chuyển khoản nhập hàng {inv_code}", invoice_date),
             )
             if bank_account_id:
                 conn.execute("UPDATE bank_accounts SET current_balance = current_balance - ? WHERE id = ?", (paid_bank, bank_account_id))
@@ -237,28 +255,46 @@ def create_purchase_invoice(payload: Dict[str, Any]) -> Dict[str, Any]:
     return get_purchase_invoice_detail(purchase_id)
 
 
+_SELECT_WITH_SUPPLIER = """
+    SELECT p.*,
+           COALESCE(s.name, '') AS supplier_name,
+           COALESCE(s.phone, '') AS supplier_phone,
+           COALESCE(s.address, '') AS supplier_address
+    FROM purchase_invoices p
+    LEFT JOIN suppliers s ON s.id = p.supplier_id
+"""
+
+
+def _clean_row(row: Any) -> Dict[str, Any]:
+    """Phiếu lập từ bản cũ ghi tên NCC vào ô người giao: bỏ phần lặp khi hiển thị."""
+    data = dict(row)
+    if data["supplier_name"] and data["seller_name"].casefold() == data["supplier_name"].casefold():
+        data["seller_name"] = ""
+    return data
+
+
 def list_purchase_invoices(search: str = "", date_from: str = "", date_to: str = "") -> List[Dict[str, Any]]:
     conds: List[str] = []
     params: List[Any] = []
     if search.strip():
         kw = f"%{search.strip()}%"
-        conds.append("(invoice_code LIKE ? OR seller_name LIKE ? OR seller_phone LIKE ?)")
-        params.extend([kw, kw, kw])
+        conds.append("(p.invoice_code LIKE ? OR p.seller_name LIKE ? OR p.seller_phone LIKE ? OR s.name LIKE ?)")
+        params.extend([kw, kw, kw, kw])
     if date_from:
-        conds.append("substr(invoice_date, 1, 10) >= ?")
+        conds.append("substr(p.invoice_date, 1, 10) >= ?")
         params.append(date_from)
     if date_to:
-        conds.append("substr(invoice_date, 1, 10) <= ?")
+        conds.append("substr(p.invoice_date, 1, 10) <= ?")
         params.append(date_to)
 
     where_sql = ("WHERE " + " AND ".join(conds)) if conds else ""
     with get_connection() as conn:
-        return [dict(r) for r in conn.execute(f"SELECT * FROM purchase_invoices {where_sql} ORDER BY id DESC", params).fetchall()]
+        return [_clean_row(r) for r in conn.execute(f"{_SELECT_WITH_SUPPLIER} {where_sql} ORDER BY p.id DESC", params).fetchall()]
 
 
 def get_purchase_invoice_detail(invoice_id: int) -> Dict[str, Any]:
     with get_connection() as conn:
-        inv = conn.execute("SELECT * FROM purchase_invoices WHERE id = ?", (invoice_id,)).fetchone()
+        inv = conn.execute(f"{_SELECT_WITH_SUPPLIER} WHERE p.id = ?", (invoice_id,)).fetchone()
         if not inv:
             raise ValueError("Không tìm thấy hoá đơn nhập.")
         items_raw = conn.execute("SELECT * FROM purchase_items WHERE purchase_invoice_id = ? ORDER BY id ASC", (invoice_id,)).fetchall()
@@ -272,6 +308,66 @@ def get_purchase_invoice_detail(invoice_id: int) -> Dict[str, Any]:
             d["imeis_list"] = im_list
             d["imeis_display"] = ", ".join(im_list)
             items.append(d)
-        res = dict(inv)
+        res = _clean_row(inv)
         res["items"] = items
         return res
+
+
+def cancel_purchase_invoice(invoice_id: int) -> None:
+    """Huỷ phiếu nhập sai: trừ lại kho, xoá IMEI đã nhập, hoàn tác công nợ NCC và Sổ quỹ."""
+    with transaction() as conn:
+        inv = conn.execute("SELECT * FROM purchase_invoices WHERE id = ?", (invoice_id,)).fetchone()
+        if not inv:
+            raise ValueError("Phiếu nhập không tồn tại.")
+        if inv["status"] == "CANCELLED":
+            raise ValueError("Phiếu nhập này đã được huỷ trước đó.")
+
+        for it in conn.execute("SELECT * FROM purchase_items WHERE purchase_invoice_id = ?", (invoice_id,)).fetchall():
+            pid = it["product_id"]
+            if not pid:
+                continue
+            prod = conn.execute("SELECT * FROM products WHERE id = ?", (pid,)).fetchone()
+            qty = float(it["quantity"])
+            before = float(prod["stock_qty"])
+            if it["tracking_type"] == "IMEI":
+                for imei in json.loads(it["imeis_json"] or "[]"):
+                    row = conn.execute(
+                        "SELECT status FROM product_imeis WHERE imei_1 = ? AND purchase_invoice_id = ?", (imei, invoice_id)
+                    ).fetchone()
+                    if not row or row["status"] != "IN_STOCK":
+                        raise ValueError(f"Không thể huỷ: máy IMEI '{imei}' đã bán hoặc không còn trong kho.")
+                    conn.execute("DELETE FROM product_imeis WHERE imei_1 = ? AND purchase_invoice_id = ?", (imei, invoice_id))
+                after = sync_product_imei_stock(conn, int(pid))
+            else:
+                if before < qty:
+                    raise ValueError(f"Không thể huỷ: '{prod['name']}' chỉ còn {before:g}, phiếu đã nhập {qty:g}.")
+                after = before - qty
+                cost = float(prod["cost_price"])
+                if after > 0:
+                    restored = (before * cost - qty * float(it["effective_unit_cost"])) / after
+                    cost = round(restored, 2) if restored > 0 else cost
+                conn.execute("UPDATE products SET stock_qty = ?, cost_price = ? WHERE id = ?", (after, cost, pid))
+            conn.execute(
+                """
+                INSERT INTO stock_movements (product_id, movement_type, qty_before, qty_change, qty_after, unit_cost, reference_code, note)
+                VALUES (?, 'PURCHASE_CANCEL', ?, ?, ?, ?, ?, 'Huỷ phiếu nhập')
+                """,
+                (pid, before, -qty, after, float(it["effective_unit_cost"]), inv["invoice_code"]),
+            )
+
+        if inv["supplier_id"]:
+            conn.execute(
+                """
+                UPDATE suppliers
+                SET total_purchased = MAX(0, total_purchased - ?), debt_balance = MAX(0, debt_balance - ?)
+                WHERE id = ?
+                """,
+                (float(inv["total_amount"]), float(inv["debt_amount"]), inv["supplier_id"]),
+            )
+        if float(inv["paid_bank"]) > 0 and inv["bank_account_id"]:
+            conn.execute(
+                "UPDATE bank_accounts SET current_balance = current_balance + ? WHERE id = ?",
+                (float(inv["paid_bank"]), inv["bank_account_id"]),
+            )
+        conn.execute("DELETE FROM cashbook_transactions WHERE reference_type = 'PURCHASE_INVOICE' AND reference_id = ?", (invoice_id,))
+        conn.execute("UPDATE purchase_invoices SET status = 'CANCELLED' WHERE id = ?", (invoice_id,))

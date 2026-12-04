@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+import calendar
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 
 from app.database.connection import get_connection, transaction
@@ -27,7 +28,23 @@ def _calc_warranty_expire(base_date_str: str, months: int) -> str:
         dt = datetime.strptime(base_date_str[:10], "%Y-%m-%d")
     except Exception:
         dt = datetime.now()
-    return (dt + timedelta(days=30 * months)).strftime("%Y-%m-%d")
+    extra_years, month0 = divmod(dt.month - 1 + months, 12)
+    year, month = dt.year + extra_years, month0 + 1
+    day = min(dt.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day).strftime("%Y-%m-%d")
+
+
+def _insert_customer(conn: Any, name: str, phone: str, address: str) -> int:
+    cnt = conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0] + 1
+    code = f"KH{cnt:04d}"
+    while conn.execute("SELECT 1 FROM customers WHERE code = ?", (code,)).fetchone():
+        cnt += 1
+        code = f"KH{cnt:04d}"
+    cur = conn.execute(
+        "INSERT INTO customers (code, full_name, phone, address, customer_group) VALUES (?, ?, ?, ?, 'RETAIL')",
+        (code, name, phone, address),
+    )
+    return int(cur.lastrowid)
 
 
 def create_sales_invoice(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -94,17 +111,13 @@ def create_sales_invoice(payload: Dict[str, Any]) -> Dict[str, Any]:
                 customer_id = int(found_c["id"])
                 cust_addr = cust_addr or found_c["address"]
             else:
-                cnt_c = conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0] + 1
-                ccode = f"KH{cnt_c:04d}"
-                c_cur = conn.execute(
-                    "INSERT INTO customers (code, full_name, phone, address, customer_group) VALUES (?, ?, ?, ?, 'RETAIL')",
-                    (ccode, cust_name, cust_phone, cust_addr),
-                )
-                customer_id = int(c_cur.lastrowid)
+                customer_id = _insert_customer(conn, cust_name, cust_phone, cust_addr)
 
         cust_name = cust_name or "Khách lẻ"
 
         prepared_rows: List[Dict[str, Any]] = []
+        used_qty: Dict[int, float] = {}
+        used_imeis: set = set()
         for it in all_items:
             prod_id = it.get("product_id")
             imei_id = it.get("imei_id")
@@ -117,6 +130,9 @@ def create_sales_invoice(payload: Dict[str, Any]) -> Dict[str, Any]:
             unit_name = (it.get("unit") or "Chiếc").strip()
             item_name = (it.get("item_name") or "").strip()
             unit_cost = float(it.get("unit_cost", 0) or 0)
+
+            if qty <= 0:
+                raise ValueError(f"Số lượng của '{item_name}' phải lớn hơn 0.")
 
             if prod_id:
                 prod = conn.execute("SELECT * FROM products WHERE id = ?", (prod_id,)).fetchone()
@@ -140,14 +156,18 @@ def create_sales_invoice(payload: Dict[str, Any]) -> Dict[str, Any]:
                     im_row = conn.execute("SELECT * FROM product_imeis WHERE id = ?", (imei_id,)).fetchone()
                     if not im_row or im_row["status"] not in ("IN_STOCK", "RESERVED_PROJECT"):
                         raise ValueError(f"IMEI '{im_row['imei_1'] if im_row else imei_id}' không còn khả dụng trong kho.")
+                    if int(imei_id) in used_imeis:
+                        raise ValueError(f"IMEI '{im_row['imei_1']}' đang bị thêm 2 lần trong hoá đơn.")
+                    used_imeis.add(int(imei_id))
                     qty = 1.0
                     unit_cost = float(im_row["cost_price"])
                     imei_display = im_row["imei_1"]
                     w_months = w_months if "warranty_months" in it else int(im_row["warranty_months"] or prod["warranty_months"] or 6)
                 else:
                     avail = float(prod["stock_qty"])
-                    if avail < qty:
-                        raise ValueError(f"Sản phẩm '{prod['name']}' không đủ tồn kho (Tồn: {avail:g}, Xuất: {qty:g}).")
+                    used_qty[prod_id] = used_qty.get(prod_id, 0.0) + qty
+                    if avail < used_qty[prod_id]:
+                        raise ValueError(f"Sản phẩm '{prod['name']}' không đủ tồn kho (Tồn: {avail:g}, Xuất: {used_qty[prod_id]:g}).")
                     unit_cost = float(prod["cost_price"]) if unit_cost == 0 else unit_cost
                     w_months = w_months if "warranty_months" in it else int(prod["warranty_months"] or 0)
 
@@ -195,6 +215,11 @@ def create_sales_invoice(payload: Dict[str, Any]) -> Dict[str, Any]:
         effective_paid = min(amount_to_collect, raw_paid)
         debt_amount = max(0.0, amount_to_collect - effective_paid)
         gross_profit = final_total - total_cost_amount
+
+        if debt_amount > 0.5 and not customer_id:
+            if cust_name == "Khách lẻ":
+                raise ValueError("Bán ghi nợ: vui lòng nhập Tên khách (và SĐT) để theo dõi công nợ.")
+            customer_id = _insert_customer(conn, cust_name, cust_phone, cust_addr)
 
         bank_account_id = payload.get("bank_account_id")
         if not bank_account_id:
@@ -454,6 +479,10 @@ def cancel_sales_invoice(invoice_id: int, reason: str = "Huỷ đơn & hoàn kho
                 "UPDATE bank_accounts SET current_balance = current_balance - ? WHERE id = ?",
                 (float(inv["paid_bank"]), inv["bank_account_id"]),
             )
+        conn.execute(
+            "UPDATE projects SET status = 'IN_PROGRESS', converted_invoice_id = NULL WHERE converted_invoice_id = ?",
+            (invoice_id,),
+        )
         conn.execute("DELETE FROM cashbook_transactions WHERE reference_type = 'SALES_INVOICE' AND reference_id = ?", (invoice_id,))
         conn.execute("UPDATE sales_invoices SET status = 'CANCELLED', notes = notes || ' | [ĐÃ HUỶ: ' || ? || ']' WHERE id = ?", (reason, invoice_id))
 

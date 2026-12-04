@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from app.services.product_service import sync_product_imei_stock
 from app.database.connection import get_connection, transaction
 from app.services.sales_service import create_sales_invoice
 
@@ -230,7 +231,7 @@ def save_project(payload: Dict[str, Any]) -> Dict[str, Any]:
     return get_project_detail(target_id)
 
 
-def list_projects(search: str = "", status: str = "") -> List[Dict[str, Any]]:
+def list_projects(search: str = "", status: str = "", date_from: str = "", date_to: str = "") -> List[Dict[str, Any]]:
     conds: List[str] = []
     params: List[Any] = []
     if status:
@@ -240,6 +241,12 @@ def list_projects(search: str = "", status: str = "") -> List[Dict[str, Any]]:
         kw = f"%{search.strip()}%"
         conds.append("(project_code LIKE ? OR project_name LIKE ? OR customer_name LIKE ? OR customer_phone LIKE ?)")
         params.extend([kw, kw, kw, kw])
+    if date_from:
+        conds.append("date(created_at, 'localtime') >= ?")
+        params.append(date_from)
+    if date_to:
+        conds.append("date(created_at, 'localtime') <= ?")
+        params.append(date_to)
     where_sql = ("WHERE " + " AND ".join(conds)) if conds else ""
     with get_connection() as conn:
         return [dict(r) for r in conn.execute(f"SELECT * FROM projects {where_sql} ORDER BY id DESC", params).fetchall()]
@@ -365,3 +372,21 @@ def convert_project_to_sales_invoice(
             (invoice["id"], project_id),
         )
     return invoice
+
+
+def delete_project(project_id: int) -> None:
+    with transaction() as conn:
+        proj = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if not proj:
+            raise ValueError("Không tìm thấy báo giá.")
+        if proj["converted_invoice_id"]:
+            raise ValueError("Báo giá đã xuất hoá đơn nên không xoá được. Hãy huỷ hoá đơn trước.")
+        if float(proj["deposit_received"] or 0) > 0:
+            raise ValueError("Báo giá đã thu tiền cọc (đã ghi Sổ quỹ) nên không xoá được.")
+        held = conn.execute(
+            "SELECT id, product_id FROM product_imeis WHERE project_id = ? AND status = 'RESERVED_PROJECT'", (project_id,)
+        ).fetchall()
+        for row in held:
+            conn.execute("UPDATE product_imeis SET status = 'IN_STOCK', project_id = NULL WHERE id = ?", (row["id"],))
+            sync_product_imei_stock(conn, int(row["product_id"]))
+        conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))

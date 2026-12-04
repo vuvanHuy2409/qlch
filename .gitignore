@@ -11,3 +11,5 @@ release/
 .pytest_cache/
 portable_config.json
 .DS_Store
+ThanhLuongMobile_Data/
+*.db

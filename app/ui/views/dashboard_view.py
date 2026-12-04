@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from app.services.finance_service import get_dashboard_overview
 from app.ui.theme import KpiCard
+from app.ui.widgets.export_button import ExportButton
 from app.utils.constants import PROJECT_STATUS_LABELS, REPAIR_STATUS_LABELS
 from app.utils.vn_money import format_vnd
 
@@ -112,9 +113,9 @@ class DashboardView(QWidget):
         root.setSpacing(10)
 
         top_row = QHBoxLayout()
-        lbl = QLabel("TỔNG QUAN HOẠT ĐỘNG KINH DOANH & DỰ ÁN")
+        lbl = QLabel("TỔNG QUAN")
         lbl.setStyleSheet("font-size: 16px; font-weight: bold; color: #1e3a8a;")
-        btn_refresh = QPushButton("Làm mới số liệu")
+        btn_refresh = QPushButton("Làm mới")
         btn_refresh.setProperty("variant", "primary")
         btn_refresh.clicked.connect(self.refresh_data)
         top_row.addWidget(lbl)
@@ -150,16 +151,17 @@ class DashboardView(QWidget):
         bottom_row.setSpacing(10)
 
         # Cảnh báo sắp hết hàng
-        grp_stock = QGroupBox("Cảnh báo Tồn kho Thấp")
+        grp_stock = QGroupBox("Sắp hết hàng")
         lay_s = QVBoxLayout(grp_stock)
         self.tbl_low_stock = QTableWidget(0, 4)
         self.tbl_low_stock.setHorizontalHeaderLabels(["Mã SKU", "Sản phẩm / Linh kiện", "Tồn", "Tối thiểu"])
         self.tbl_low_stock.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.tbl_low_stock.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         lay_s.addWidget(self.tbl_low_stock)
+        lay_s.addWidget(ExportButton(self.tbl_low_stock, "Hàng sắp hết"))
 
         # Dự án đang triển khai
-        grp_proj = QGroupBox("Dự án & Thiết kế Đang Chạy")
+        grp_proj = QGroupBox("Dự án")
         lay_p = QVBoxLayout(grp_proj)
         self.tbl_projects = QTableWidget(0, 4)
         self.tbl_projects.setHorizontalHeaderLabels(["Mã DA", "Tên dự án", "Báo giá", "Trạng thái"])
@@ -168,7 +170,7 @@ class DashboardView(QWidget):
         lay_p.addWidget(self.tbl_projects)
 
         # Máy sửa chữa chờ giao
-        grp_rep = QGroupBox("Phiếu Sửa chữa & Bảo hành")
+        grp_rep = QGroupBox("Sửa chữa")
         lay_r = QVBoxLayout(grp_rep)
         self.tbl_repairs = QTableWidget(0, 4)
         self.tbl_repairs.setHorizontalHeaderLabels(["Mã Phiếu", "Khách - Máy", "Hẹn trả", "Trạng thái"])
