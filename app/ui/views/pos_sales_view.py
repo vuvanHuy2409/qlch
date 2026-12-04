@@ -30,6 +30,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ui.widgets.suggest import attach_suggestions
+from app.services.partner_service import get_customer, list_customers
+from app.ui.dialogs.partner_dialogs import CustomerDialog
+from app.ui.widgets.customer_suggest import CustomerCompleter
+from app.utils.text_format import clean_phone
+from app.ui.views.products_view import ProductEditorDialog
+from app.ui.widgets.product_suggest import ProductCompleter
+from app.ui.widgets.number_inputs import install_phone_format
 from app.services.product_service import get_product, list_categories, list_imeis, list_products
 from app.services.sales_service import create_sales_invoice
 from app.services.settings_service import get_bank_account, get_shop_settings, list_bank_accounts
@@ -42,7 +50,6 @@ from app.utils.vn_money import format_vnd, parse_money
 class PosSalesView(QWidget):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.hide_cost = False
         self.cart: List[Dict[str, Any]] = []
         self._updating_cart = False
 
@@ -76,6 +83,10 @@ class PosSalesView(QWidget):
         self.inp_search = QLineEdit()
         self.inp_search.setPlaceholderText("Tìm tên, mã, IMEI")
         self.inp_search.textChanged.connect(self._load_catalog)
+        self.inp_search.setClearButtonEnabled(True)
+        self.inp_search.setProperty("keepEnter", True)
+        self.inp_search.returnPressed.connect(self._pick_first_product)
+        self.search_completer = ProductCompleter(self.inp_search, self._pick_suggested_product)
 
         self.cmb_cat = QComboBox()
         self.cmb_cat.setMinimumContentsLength(7)
@@ -84,6 +95,10 @@ class PosSalesView(QWidget):
 
         filter_bar.addWidget(self.inp_search, 2)
         filter_bar.addWidget(self.cmb_cat, 1)
+        btn_new_prod = QPushButton("Thêm hàng")
+        btn_new_prod.setAutoDefault(False)
+        btn_new_prod.clicked.connect(self._quick_add_product)
+        filter_bar.addWidget(btn_new_prod)
         l_lay.addLayout(filter_bar)
 
         self.tbl_catalog = QTableWidget(0, 5)
@@ -95,7 +110,6 @@ class PosSalesView(QWidget):
         self.tbl_catalog.setColumnWidth(4, 60)
         self.tbl_catalog.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.tbl_catalog.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.tbl_catalog.doubleClicked.connect(self._on_catalog_row_activated)
         col_left.setMinimumWidth(360)
         l_lay.addWidget(self.tbl_catalog, 1)
 
@@ -105,6 +119,8 @@ class PosSalesView(QWidget):
         q_row1 = QHBoxLayout()
         self.inp_quick_name = QLineEdit()
         self.inp_quick_name.setPlaceholderText("Tên hàng")
+        # Trùng hàng trong kho thì chọn gợi ý để bán đúng mã và trừ tồn
+        self.quick_completer = ProductCompleter(self.inp_quick_name, self._pick_suggested_product)
         self.inp_quick_imei = QLineEdit()
         self.inp_quick_imei.setPlaceholderText("IMEI")
         self.inp_quick_imei.setMaximumWidth(120)
@@ -164,15 +180,34 @@ class PosSalesView(QWidget):
         p_form.setContentsMargins(12, 12, 12, 12)
         p_form.setSpacing(8)
 
+        find_row = QHBoxLayout()
+        self.inp_cust_find = QLineEdit()
+        self.inp_cust_find.setPlaceholderText("Tìm khách theo SĐT hoặc tên")
+        self.inp_cust_find.setClearButtonEnabled(True)
+        self.inp_cust_find.setProperty("keepEnter", True)
+        self.inp_cust_find.returnPressed.connect(self._pick_first_match)
+        btn_add_cust = QPushButton("Thêm khách")
+        btn_add_cust.setAutoDefault(False)
+        btn_add_cust.clicked.connect(self._quick_add_customer)
+        find_row.addWidget(self.inp_cust_find, 1)
+        find_row.addWidget(btn_add_cust)
+
         cust_row = QHBoxLayout()
         self.inp_cust_name = QLineEdit()
         self.inp_cust_name.setPlaceholderText("Tên khách")
         self.inp_cust_name.textChanged.connect(self._schedule_preview)
         self.inp_cust_phone = QLineEdit()
+        install_phone_format(self.inp_cust_phone)
         self.inp_cust_phone.setPlaceholderText("SĐT")
         self.inp_cust_phone.textChanged.connect(self._schedule_preview)
         cust_row.addWidget(self.inp_cust_name, 3)
         cust_row.addWidget(self.inp_cust_phone, 2)
+        self._picked_customer: Optional[Dict[str, Any]] = None
+        self.cust_completers = (
+            CustomerCompleter(self.inp_cust_name, "full_name", self._pick_customer),
+            CustomerCompleter(self.inp_cust_phone, "phone", self._pick_customer),
+        )
+        self.find_completer = CustomerCompleter(self.inp_cust_find, "label", self._pick_customer)
 
         self.spn_extra_fee = make_money_spinbox()
         self.spn_extra_fee.valueChanged.connect(self._recalc_and_preview)
@@ -209,9 +244,11 @@ class PosSalesView(QWidget):
         self.w_partial.setVisible(False)
 
         self.inp_notes = QLineEdit()
+        attach_suggestions(self.inp_notes, "sales_note")
         self.inp_notes.setPlaceholderText("")
         self.inp_notes.textChanged.connect(self._schedule_preview)
 
+        p_form.addRow("Tìm khách:", find_row)
         p_form.addRow("Khách hàng:", cust_row)
         p_form.addRow("Phụ phí:", self.spn_extra_fee)
         p_form.addRow("Giảm giá:", self.spn_discount)
@@ -294,10 +331,6 @@ class PosSalesView(QWidget):
         split.setStretchFactor(1, 5)
         split.setStretchFactor(2, 4)
 
-    def set_cost_hidden(self, hidden: bool) -> None:
-        self.hide_cost = hidden
-        self._recalc_and_preview()
-
     def load_items_from_builder(
         self,
         items: List[Dict[str, Any]],
@@ -314,7 +347,45 @@ class PosSalesView(QWidget):
         self.inp_notes.setText(note)
         self._refresh_cart_table()
 
+    def _pick_customer(self, customer: Dict[str, Any]) -> None:
+        self._picked_customer = customer
+        self.inp_cust_find.clear()
+        self.inp_cust_name.setText(customer["full_name"])
+        self.inp_cust_phone.setText(customer["phone"] or "")
+
+    def _pick_first_match(self) -> None:
+        """Gõ SĐT / tên rồi bấm Enter: lấy khách khớp đầu tiên."""
+        text = self.inp_cust_find.text().strip()
+        if not text:
+            return
+        self.find_completer.setCompletionPrefix(text)
+        if not self.find_completer.completionCount():
+            show_info(self, "Không tìm thấy", f"Chưa có khách '{text}'. Bấm 'Thêm khách' để tạo mới.")
+            return
+        self._pick_customer(self.find_completer.first_match())
+
+    def _quick_add_customer(self) -> None:
+        dlg = CustomerDialog(parent=self)
+        # Chữ đang gõ dở ở ô tìm kiếm được điền sẵn vào đúng ô SĐT hoặc tên
+        typed = self.inp_cust_find.text().strip()
+        is_phone = bool(typed) and not any(ch.isalpha() for ch in typed)
+        dlg.inp_name.setText(self.inp_cust_name.text() or ("" if is_phone else typed))
+        dlg.inp_phone.setText(self.inp_cust_phone.text() or (typed if is_phone else ""))
+        if dlg.exec():
+            self.refresh_data()
+            self._pick_customer(get_customer(dlg.saved_id))
+
+    def _picked_customer_id(self) -> Optional[int]:
+        """Chỉ gắn khách đã chọn khi tên và SĐT trên màn hình vẫn đúng là của khách đó."""
+        c = self._picked_customer
+        if not c or self.inp_cust_name.text().strip() != c["full_name"].strip():
+            return None
+        return c["id"] if clean_phone(self.inp_cust_phone.text()) == clean_phone(c["phone"]) else None
+
     def refresh_data(self) -> None:
+        customers = list_customers()
+        for completer in (*self.cust_completers, self.find_completer):
+            completer.set_customers(customers)
         shop_paper = get_shop_settings().get("default_paper_size")
         if shop_paper != getattr(self, "_shop_paper", None):
             # Theo khổ của máy in đã cài đặt; người dùng vẫn đổi tay được
@@ -344,8 +415,38 @@ class PosSalesView(QWidget):
         self.cmb_bank.setCurrentIndex(selected_idx)
         self.cmb_bank.blockSignals(False)
 
+        everything = list_products()
+        for completer in (self.search_completer, self.quick_completer):
+            completer.set_products(everything)
         self._load_catalog()
         self._render_live_receipt()
+
+    def _pick_suggested_product(self, product: Dict[str, Any]) -> None:
+        self.inp_search.clear()
+        self.inp_quick_name.clear()
+        self.catalog_map[product["id"]] = product
+        self._pick_product_by_id(product["id"])
+
+    def _pick_first_product(self) -> None:
+        """Gõ tên / mã / mã vạch / IMEI rồi bấm Enter: đưa hàng khớp đầu tiên vào đơn."""
+        text = self.inp_search.text().strip()
+        if not text:
+            return
+        product = self.search_completer.first_match(text)
+        if not product:
+            found = list_products(search=text)  # tìm thêm theo IMEI và thương hiệu
+            product = found[0] if found else None
+        if not product:
+            show_info(self, "Không tìm thấy", f"Chưa có hàng '{text}'. Bấm 'Thêm hàng' để tạo mới.")
+            return
+        self._pick_suggested_product(product)
+
+    def _quick_add_product(self) -> None:
+        dlg = ProductEditorDialog(parent=self)
+        dlg.inp_name.setText(self.inp_search.text().strip())
+        if dlg.exec():
+            self.inp_search.clear()
+            self.refresh_data()
 
     def _load_catalog(self) -> None:
         rows = list_products(
@@ -367,12 +468,6 @@ class PosSalesView(QWidget):
             btn_pick.setProperty("variant", "primary")
             btn_pick.clicked.connect(lambda _, pid=p["id"]: self._pick_product_by_id(pid))
             self.tbl_catalog.setCellWidget(i, 4, btn_pick)
-
-    def _on_catalog_row_activated(self) -> None:
-        r = self.tbl_catalog.currentRow()
-        if r >= 0:
-            pid = int(self.tbl_catalog.item(r, 0).text())
-            self._pick_product_by_id(pid)
 
     def _pick_product_by_id(self, pid: int) -> None:
         prod = self.catalog_map.get(pid)
@@ -553,6 +648,7 @@ class PosSalesView(QWidget):
         draft_invoice = {
             "invoice_code": "XEM-TRUOC",
             "invoice_date": datetime.now().strftime("%d/%m/%Y %H:%M"),
+            "customer_id": self._picked_customer_id(),
             "customer_name": self.inp_cust_name.text().strip() or "Khách lẻ",
             "customer_phone": self.inp_cust_phone.text().strip(),
             "goods_subtotal": items_sum,
@@ -572,7 +668,7 @@ class PosSalesView(QWidget):
         draft, _ = self._compute_draft_data()
         self.lbl_grand_total.setText(format_vnd(draft["final_total"]))
         self.lbl_remain_debt.setText(f"Còn nợ: {format_vnd(draft['debt_amount'])}")
-        if self.hide_cost or not self.cart:
+        if not self.cart:
             self.lbl_profit_hint.setText("")
         else:
             self.lbl_profit_hint.setText(f"(Lãi đơn: {format_vnd(draft['gross_profit'])})")
@@ -623,6 +719,7 @@ class PosSalesView(QWidget):
             inv = create_sales_invoice(
                 {
                     "invoice_type": "RETAIL",
+                    "customer_id": self._picked_customer_id(),
                     "customer_name": self.inp_cust_name.text().strip() or "Khách lẻ",
                     "customer_phone": self.inp_cust_phone.text().strip(),
                     "extra_design_fee": self.spn_extra_fee.value(),

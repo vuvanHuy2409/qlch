@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from app.database.connection import get_connection, transaction
-from app.utils.text_format import clean_spaces, format_name
+from app.utils.text_format import clean_phone, clean_spaces, format_name
 from app.utils.vn_money import format_vnd
 
 
@@ -40,7 +40,7 @@ def save_customer(data: Dict[str, Any]) -> int:
                 """,
                 (
                     name,
-                    clean_spaces(data.get("phone")),
+                    clean_phone(data.get("phone")),
                     (data.get("id_card_number") or "").strip(),
                     (data.get("email") or "").strip(),
                     (data.get("address") or "").strip(),
@@ -63,7 +63,7 @@ def save_customer(data: Dict[str, Any]) -> int:
             (
                 code,
                 name,
-                clean_spaces(data.get("phone")),
+                clean_phone(data.get("phone")),
                 (data.get("id_card_number") or "").strip(),
                 (data.get("email") or "").strip(),
                 (data.get("address") or "").strip(),
@@ -160,7 +160,7 @@ def save_supplier(data: Dict[str, Any]) -> int:
                 (
                     name,
                     format_name(data.get("contact_person")),
-                    clean_spaces(data.get("phone")),
+                    clean_phone(data.get("phone")),
                     (data.get("address") or "").strip(),
                     (data.get("bank_bin") or "").strip(),
                     (data.get("bank_name") or "").strip(),
@@ -187,7 +187,7 @@ def save_supplier(data: Dict[str, Any]) -> int:
                 code,
                 name,
                 format_name(data.get("contact_person")),
-                clean_spaces(data.get("phone")),
+                clean_phone(data.get("phone")),
                 (data.get("address") or "").strip(),
                 (data.get("bank_bin") or "").strip(),
                 (data.get("bank_name") or "").strip(),
@@ -261,13 +261,13 @@ def get_supplier(supplier_id: int) -> Optional[Dict[str, Any]]:
 
 
 def delete_supplier(supplier_id: int) -> None:
+    """Xoá hẳn nhà cung cấp; phiếu nhập cũ giữ lại và ghi tên vào ô người giao."""
     with transaction() as conn:
-        row = conn.execute("SELECT debt_balance FROM suppliers WHERE id = ?", (supplier_id,)).fetchone()
-        if not row:
-            return
-        used = conn.execute("SELECT 1 FROM purchase_invoices WHERE supplier_id = ? LIMIT 1", (supplier_id,)).fetchone()
-        if used or float(row["debt_balance"]) > 0:
-            raise ValueError("Nhà cung cấp đã có phiếu nhập hoặc còn công nợ nên không thể xoá. Bạn vẫn có thể sửa thông tin.")
+        conn.execute(
+            "UPDATE purchase_invoices SET seller_name = (SELECT name FROM suppliers WHERE id = ?) "
+            "WHERE supplier_id = ? AND COALESCE(seller_name, '') = ''",
+            (supplier_id, supplier_id),
+        )
         conn.execute("DELETE FROM suppliers WHERE id = ?", (supplier_id,))
 
 
@@ -278,11 +278,11 @@ def get_customer(customer_id: int) -> Optional[Dict[str, Any]]:
 
 
 def delete_customer(customer_id: int) -> None:
+    """Xoá hẳn khách hàng kể cả còn công nợ; hoá đơn cũ vẫn giữ tên và SĐT đã ghi."""
     with transaction() as conn:
-        row = conn.execute("SELECT code, debt_balance FROM customers WHERE id = ?", (customer_id,)).fetchone()
+        row = conn.execute("SELECT code FROM customers WHERE id = ?", (customer_id,)).fetchone()
         if not row:
             return
-        used = conn.execute("SELECT 1 FROM sales_invoices WHERE customer_id = ? LIMIT 1", (customer_id,)).fetchone()
-        if used or float(row["debt_balance"]) > 0 or row["code"] == "KH0000":
-            raise ValueError("Khách hàng đã có hoá đơn, còn công nợ hoặc là khách mặc định nên không thể xoá.")
+        if row["code"] == "KH0000":
+            raise ValueError("Đây là khách lẻ mặc định của hệ thống, cần giữ để bán hàng.")
         conn.execute("DELETE FROM customers WHERE id = ?", (customer_id,))

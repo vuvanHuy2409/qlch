@@ -155,23 +155,15 @@ def save_bank_account(data: Dict[str, Any]) -> int:
             return int(cur.lastrowid)
 
 
-def delete_bank_account(bank_id: int) -> str:
-    """Tài khoản đã có chứng từ thì chỉ ngừng dùng để lịch sử không mất liên kết."""
+def delete_bank_account(bank_id: int) -> None:
+    """Xoá hẳn tài khoản; chứng từ cũ giữ nguyên và hiện là 'TK đã xoá'."""
     with transaction() as conn:
-        used = any(
-            conn.execute(f"SELECT 1 FROM {table} WHERE bank_account_id = ? LIMIT 1", (bank_id,)).fetchone()
-            for table in ("sales_invoices", "purchase_invoices", "projects", "repair_tickets", "cashbook_transactions")
-        )
-        if used:
-            conn.execute("UPDATE bank_accounts SET is_active = 0, is_default = 0 WHERE id = ?", (bank_id,))
-        else:
-            conn.execute("DELETE FROM bank_accounts WHERE id = ?", (bank_id,))
+        conn.execute("DELETE FROM bank_accounts WHERE id = ?", (bank_id,))
         rem = conn.execute("SELECT id FROM bank_accounts WHERE is_default = 1").fetchone()
         if not rem:
             first = conn.execute("SELECT id FROM bank_accounts WHERE is_active = 1 ORDER BY id ASC LIMIT 1").fetchone()
             if first:
                 conn.execute("UPDATE bank_accounts SET is_default = 1 WHERE id = ?", (first["id"],))
-    return "DEACTIVATED" if used else "DELETED"
 
 
 # ==================== SAO LƯU & KHÔI PHỤC SQLITE ====================

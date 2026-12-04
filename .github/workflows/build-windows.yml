@@ -45,8 +45,10 @@ jobs:
              bam 'More info' -> 'Run anyway'.
           4. Lan dau mo: tao mat khau, nhap thong tin cua hang, tai khoan
              ngan hang va thu muc sao luu (nen chon o khac hoac USB).
-          5. Du lieu luu trong thu muc 'storage' canh file .exe. Khi cap nhat
-             ban moi, GIU LAI thu muc 'storage' (chep de cac file con lai).
+          5. Du lieu luu trong Documents\ThanhLuongMobile. Cap nhat ban moi: tat
+             phan mem, giai nen ban moi roi chay. Du lieu cu duoc giu nguyen.
+             Neu dang dung ban cu (co thu muc 'storage' canh file .exe): KHONG
+             xoa thu muc cu truoc khi da mo ban moi va kiem tra du du lieu.
           6. May in: Bao cao - Cai dat -> Cua hang va may in -> Kiem tra, In thu.
           "@ | Set-Content -Encoding UTF8 dist\ThanhLuongMobile\HUONG_DAN.txt
 

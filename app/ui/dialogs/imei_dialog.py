@@ -6,6 +6,7 @@ from typing import Any, Dict, Optional
 
 from PySide6.QtWidgets import QDialog, QFormLayout, QHBoxLayout, QLineEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget
 
+from app.ui.widgets.suggest import attach_suggestions
 from app.services.product_service import update_imei
 from app.ui.theme import make_money_spinbox, show_error
 
@@ -22,8 +23,11 @@ class ImeiDialog(QDialog):
 
         self.inp_imei = QLineEdit(imei["imei_1"])
         self.inp_color = QLineEdit(imei["color"])
+        attach_suggestions(self.inp_color, "imei_color")
         self.inp_storage = QLineEdit(imei["storage"])
+        attach_suggestions(self.inp_storage, "imei_storage")
         self.inp_condition = QLineEdit(imei["condition_grade"])
+        attach_suggestions(self.inp_condition, "imei_condition")
         self.spn_battery = QSpinBox()
         self.spn_battery.setRange(0, 100)
         self.spn_battery.setSuffix(" %")
@@ -35,6 +39,7 @@ class ImeiDialog(QDialog):
         self.spn_warranty.setSuffix(" tháng")
         self.spn_warranty.setValue(int(imei["warranty_months"]))
         self.inp_notes = QLineEdit(imei["notes"])
+        attach_suggestions(self.inp_notes, "imei_note")
         for label, widget in (
             ("IMEI / Serial (*):", self.inp_imei),
             ("Màu:", self.inp_color),

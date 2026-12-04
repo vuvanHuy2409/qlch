@@ -18,6 +18,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ui.widgets.suggest import attach_suggestions
+from app.utils.text_format import format_phone
 from app.services.sales_service import (
     cancel_sales_invoice,
     get_sales_invoice_detail,
@@ -35,7 +37,6 @@ from app.utils.vn_money import format_vnd
 class InvoicesHistoryView(QWidget):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.hide_cost = False
         self._build_ui()
         self.refresh_data()
 
@@ -45,6 +46,7 @@ class InvoicesHistoryView(QWidget):
 
         top = QHBoxLayout()
         self.inp_search = QLineEdit()
+        attach_suggestions(self.inp_search, "search_invoice")
         self.inp_search.setPlaceholderText("Tìm mã, khách, SĐT, IMEI")
         self.inp_search.textChanged.connect(self.refresh_data)
 
@@ -94,7 +96,6 @@ class InvoicesHistoryView(QWidget):
         self.tbl_invoices.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.tbl_invoices.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.tbl_invoices.itemSelectionChanged.connect(self._load_items_detail)
-        self.tbl_invoices.doubleClicked.connect(self._print_selected)
         root.addWidget(self.tbl_invoices, 2)
         filter_row.addWidget(
             ExportButton(
@@ -131,9 +132,6 @@ class InvoicesHistoryView(QWidget):
         headers = ["Mã hoá đơn", "Ngày giờ", "Khách hàng", "Sản phẩm", "IMEI / Serial", "SL", "ĐVT", "Đơn giá", "Thành tiền"]
         return "Chi tiết hàng bán", headers, rows
 
-    def set_cost_hidden(self, hidden: bool) -> None:
-        self.hide_cost = hidden
-
     def refresh_data(self) -> None:
         shop_paper = get_shop_settings().get("default_paper_size")
         if shop_paper != getattr(self, "_shop_paper", None):
@@ -154,7 +152,7 @@ class InvoicesHistoryView(QWidget):
             self.tbl_invoices.setItem(i, 1, QTableWidgetItem(r["invoice_code"]))
             self.tbl_invoices.setItem(i, 2, QTableWidgetItem(r["invoice_date"]))
             self.tbl_invoices.setItem(i, 3, QTableWidgetItem(r["customer_name"]))
-            self.tbl_invoices.setItem(i, 4, QTableWidgetItem(r["customer_phone"]))
+            self.tbl_invoices.setItem(i, 4, QTableWidgetItem(format_phone(r["customer_phone"])))
             self.tbl_invoices.setItem(i, 5, QTableWidgetItem(format_vnd(r["goods_subtotal"])))
             self.tbl_invoices.setItem(i, 6, QTableWidgetItem(format_vnd(r["design_service_total"])))
             self.tbl_invoices.setItem(i, 7, QTableWidgetItem(format_vnd(r["final_total"])))

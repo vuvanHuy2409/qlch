@@ -42,6 +42,13 @@ def needs_account_setup() -> bool:
     return all(_verify(DEFAULT_PASSWORD, r["password_hash"]) for r in rows)
 
 
+def default_username() -> str:
+    """Tên đăng nhập của tài khoản đang dùng, để điền sẵn ở màn hình đăng nhập."""
+    with get_connection() as conn:
+        row = conn.execute("SELECT username FROM users WHERE is_active = 1 ORDER BY id LIMIT 1").fetchone()
+    return row["username"] if row else ""
+
+
 def create_owner_account(username: str, full_name: str, password: str) -> Dict[str, Any]:
     username = username.strip().lower()
     if not username:

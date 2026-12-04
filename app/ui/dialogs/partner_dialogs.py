@@ -6,6 +6,8 @@ from typing import Any, Dict, Optional
 
 from PySide6.QtWidgets import QComboBox, QDialog, QFormLayout, QHBoxLayout, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
+from app.ui.widgets.suggest import attach_suggestions
+from app.ui.widgets.number_inputs import install_phone_format
 from app.services.partner_service import save_customer, save_supplier
 from app.ui.theme import show_error
 from app.utils.constants import CUSTOMER_GROUP_LABELS, VIETNAM_BANKS
@@ -53,8 +55,11 @@ class SupplierDialog(_PartnerDialog):
 
         self.inp_name = QLineEdit(get("name"))
         self.inp_contact = QLineEdit(get("contact_person"))
+        attach_suggestions(self.inp_contact, "contact_person")
         self.inp_phone = QLineEdit(get("phone"))
+        install_phone_format(self.inp_phone)
         self.inp_addr = QLineEdit(get("address"))
+        attach_suggestions(self.inp_addr, "supplier_address")
         self.cmb_bank = QComboBox()
         self.cmb_bank.addItem("-- Không có --", None)
         for b in VIETNAM_BANKS:
@@ -63,7 +68,9 @@ class SupplierDialog(_PartnerDialog):
                 self.cmb_bank.setCurrentIndex(self.cmb_bank.count() - 1)
         self.inp_acc = QLineEdit(get("bank_account"))
         self.inp_holder = QLineEdit(get("bank_holder"))
+        attach_suggestions(self.inp_holder, "bank_holder")
         self.inp_notes = QLineEdit(get("notes"))
+        attach_suggestions(self.inp_notes, "partner_note")
 
         self.form.addRow("Tên Nhà cung cấp (*):", self.inp_name)
         self.form.addRow("Người liên hệ / giao hàng:", self.inp_contact)
@@ -101,19 +108,17 @@ class CustomerDialog(_PartnerDialog):
 
         self.inp_name = QLineEdit(get("full_name"))
         self.inp_phone = QLineEdit(get("phone"))
-        self.inp_cccd = QLineEdit(get("id_card_number"))
-        self.inp_addr = QLineEdit(get("address"))
+        install_phone_format(self.inp_phone)
         self.cmb_group = QComboBox()
         for code, label in CUSTOMER_GROUP_LABELS.items():
             self.cmb_group.addItem(label, code)
             if get("customer_group") == code:
                 self.cmb_group.setCurrentIndex(self.cmb_group.count() - 1)
         self.inp_notes = QLineEdit(get("notes"))
+        attach_suggestions(self.inp_notes, "partner_note")
 
         self.form.addRow("Họ tên (*):", self.inp_name)
         self.form.addRow("Số điện thoại:", self.inp_phone)
-        self.form.addRow("Số CCCD:", self.inp_cccd)
-        self.form.addRow("Địa chỉ:", self.inp_addr)
         self.form.addRow("Nhóm khách:", self.cmb_group)
         self.form.addRow("Ghi chú:", self.inp_notes)
         self._add_buttons("Lưu Khách hàng")
@@ -124,9 +129,9 @@ class CustomerDialog(_PartnerDialog):
                 "id": self.data.get("id"),
                 "full_name": self.inp_name.text(),
                 "phone": self.inp_phone.text(),
-                "id_card_number": self.inp_cccd.text(),
+                "id_card_number": self.data.get("id_card_number", ""),
                 "email": self.data.get("email", ""),
-                "address": self.inp_addr.text(),
+                "address": self.data.get("address", ""),
                 "customer_group": self.cmb_group.currentData(),
                 "notes": self.inp_notes.text(),
             }

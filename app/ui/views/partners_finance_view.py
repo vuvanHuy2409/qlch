@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ui.widgets.suggest import attach_suggestions
 from app.services.finance_service import (
     create_cashbook_voucher,
     delete_cashbook_voucher,
@@ -89,12 +90,15 @@ class PartnersFinanceView(QWidget):
         self.inp_acc_num = QLineEdit()
         self.inp_acc_num.setPlaceholderText("")
         self.inp_acc_holder = QLineEdit()
+        attach_suggestions(self.inp_acc_holder, "bank_holder")
         self.inp_acc_holder.setPlaceholderText("")
         self.inp_branch = QLineEdit()
+        attach_suggestions(self.inp_branch, "bank_branch")
         self.spn_open_bal = make_money_spinbox()
         self.chk_default_bank = QCheckBox("Mặc định")
         self.chk_default_bank.setChecked(True)
         self.inp_bank_note = QLineEdit()
+        attach_suggestions(self.inp_bank_note, "bank_note")
 
         btn_save_b = QPushButton("Lưu")
         btn_save_b.setProperty("variant", "primary")
@@ -167,7 +171,9 @@ class PartnersFinanceView(QWidget):
         self.cmb_tx_bank = QComboBox()
         self.spn_tx_amt = make_money_spinbox()
         self.inp_tx_partner = QLineEdit()
+        attach_suggestions(self.inp_tx_partner, "tx_partner")
         self.inp_tx_desc = QLineEdit()
+        attach_suggestions(self.inp_tx_desc, "tx_desc")
         self.inp_tx_desc.setPlaceholderText("")
 
         btn_add_tx = QPushButton("Ghi sổ")
@@ -192,6 +198,7 @@ class PartnersFinanceView(QWidget):
         r_lay = QVBoxLayout(right)
         r_lay.setContentsMargins(0, 0, 0, 0)
         self.inp_tx_search = QLineEdit()
+        attach_suggestions(self.inp_tx_search, "search_cashbook")
         self.inp_tx_search.setPlaceholderText("Tìm mã, đối tác, diễn giải")
         self.inp_tx_search.textChanged.connect(self._load_cashbook)
         r_lay.addWidget(self.inp_tx_search)
@@ -257,7 +264,6 @@ class PartnersFinanceView(QWidget):
         table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        table.doubleClicked.connect(lambda _=None, h=actions[1][2]: h())
         for col in range(3, len(headers)):
             table.setColumnWidth(col, 135)
         lay.addWidget(table, 1)
@@ -265,6 +271,7 @@ class PartnersFinanceView(QWidget):
 
     def _build_customers_tab(self) -> QWidget:
         self.inp_c_search = QLineEdit()
+        attach_suggestions(self.inp_c_search, "search_customer")
         self.inp_c_search.setPlaceholderText("Tìm tên, SĐT")
         self.inp_c_search.textChanged.connect(self._load_customers)
         self.tbl_customers = QTableWidget()
@@ -282,6 +289,7 @@ class PartnersFinanceView(QWidget):
 
     def _build_suppliers_tab(self) -> QWidget:
         self.inp_s_search = QLineEdit()
+        attach_suggestions(self.inp_s_search, "search_supplier")
         self.inp_s_search.setPlaceholderText("Tìm tên, SĐT, người liên hệ")
         self.inp_s_search.textChanged.connect(self._load_suppliers)
         self.tbl_suppliers = QTableWidget()
@@ -419,16 +427,14 @@ class PartnersFinanceView(QWidget):
         if row < 0:
             return
         bid = int(self.tbl_banks.item(row, 0).text())
-        if ask_confirm(self, "Xoá tài khoản", "Bạn muốn xoá tài khoản ngân hàng này?"):
+        if ask_confirm(self, "Xoá tài khoản", "Xoá hẳn tài khoản ngân hàng này? Chứng từ cũ vẫn giữ lại."):
             try:
-                result = delete_bank_account(bid)
+                delete_bank_account(bid)
             except Exception as exc:
                 show_error(self, "Không thể xoá", str(exc))
                 return
             self._reset_bank_form()
             self.refresh_data()
-            if result == "DEACTIVATED":
-                show_info(self, "Đã ngừng sử dụng", "Tài khoản đã có chứng từ nên được giữ lại và ngừng sử dụng.")
 
     def _delete_voucher(self) -> None:
         row = self.tbl_cashbook.currentRow()
@@ -436,7 +442,7 @@ class PartnersFinanceView(QWidget):
             show_info(self, "Chọn phiếu", "Hãy chọn phiếu thu / chi cần xoá.")
             return
         item = self.tbl_cashbook.item(row, 0)
-        if not ask_confirm(self, "Xoá phiếu", f"Xoá phiếu {item.text()}? Số dư quỹ sẽ được tính lại."):
+        if not ask_confirm(self, "Xoá phiếu", f"Xoá hẳn phiếu {item.text()}? Số dư quỹ và công nợ liên quan sẽ được tính lại."):
             return
         try:
             delete_cashbook_voucher(item.data(Qt.ItemDataRole.UserRole))
@@ -521,7 +527,7 @@ class PartnersFinanceView(QWidget):
 
     def _delete_customer(self) -> None:
         cid = self._selected_row_id(self.tbl_customers)
-        if cid and ask_confirm(self, "Xoá khách hàng", "Bạn muốn xoá khách hàng này?"):
+        if cid and ask_confirm(self, "Xoá khách hàng", "Xoá hẳn khách hàng này? Công nợ còn lại của khách cũng mất."):
             try:
                 delete_customer(cid)
                 self._load_customers()
@@ -542,7 +548,7 @@ class PartnersFinanceView(QWidget):
 
     def _delete_supplier(self) -> None:
         sid = self._selected_row_id(self.tbl_suppliers)
-        if sid and ask_confirm(self, "Xoá Nhà cung cấp", "Bạn muốn xoá nhà cung cấp này?"):
+        if sid and ask_confirm(self, "Xoá Nhà cung cấp", "Xoá hẳn nhà cung cấp này? Công nợ còn lại cũng mất."):
             try:
                 delete_supplier(sid)
                 self._load_suppliers()

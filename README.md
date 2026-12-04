@@ -6,7 +6,7 @@
 - **Quản lý Kho kép:** Quản lý đích danh từng **IMEI / Serial** (điện thoại, máy tính bảng, thiết bị lớn) song song với hàng theo **Số lượng & Mã vạch** (linh kiện, phụ kiện, vật tư).
 - **Hoá đơn Nhập & Hoá đơn Xuất:**
   - Nhập hàng từ Nhà cung cấp hoặc Thu mua máy cũ từ khách lẻ (lưu CCCD/SĐT).
-  - Bán hàng POS có phím tắt **`F9` Ẩn/Hiện nhanh Giá vốn đầu vào** khi khách đứng cạnh.
+  - Bán hàng POS.
 - **Quản lý Dự án & Build Tiền Thiết kế:** Bóc tách rõ *Giá đầu vào vật tư* + *Chi phí gốc & Giá thu khách của phần Thiết kế / Lắp đặt* + *Lợi nhuận dự kiến & % Biên lãi*; xuất Báo giá gửi khách (ẩn giá vốn) hoặc Bảng tính nội bộ, chuyển 1-click thành Hoá đơn Xuất.
 - **Tài khoản Ngân hàng + Mã QR Chuyển khoản (VietQR Offline) + Máy in & Excel:**
   - Tạo mã **VietQR chuẩn Napas247** đúng số tiền hoá đơn/đặt cọc ngay cả khi không có Internet.

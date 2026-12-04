@@ -6,7 +6,7 @@ from typing import Any, Dict, Optional
 
 from PySide6.QtWidgets import QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
-from app.services.auth_service import authenticate, change_password, create_owner_account, needs_account_setup
+from app.services.auth_service import authenticate, change_password, create_owner_account, default_username, needs_account_setup
 
 
 def _password_input() -> QLineEdit:
@@ -70,7 +70,7 @@ class LoginDialog(_FormDialog):
             parent,
         )
         self.user: Optional[Dict[str, Any]] = None
-        self.inp_username = QLineEdit("admin" if self.first_run else "")
+        self.inp_username = QLineEdit("admin" if self.first_run else default_username())
         self.inp_full_name = QLineEdit()
         self.inp_password = _password_input()
         self.inp_confirm = _password_input()
@@ -80,7 +80,8 @@ class LoginDialog(_FormDialog):
         self.form.addRow("Mật khẩu:", self.inp_password)
         if self.first_run:
             self.form.addRow("Nhập lại mật khẩu:", self.inp_confirm)
-        self.inp_username.setFocus()
+        # Tên đăng nhập đã điền sẵn thì đưa con trỏ thẳng vào ô mật khẩu
+        (self.inp_password if not self.first_run and self.inp_username.text() else self.inp_username).setFocus()
 
     def apply(self) -> None:
         if self.first_run:

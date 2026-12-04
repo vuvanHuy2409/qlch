@@ -82,7 +82,8 @@ def list_cashbook_transactions(
         params.extend([kw, kw, kw, kw])
     where_sql = ("WHERE " + " AND ".join(conds)) if conds else ""
     sql = f"""
-        SELECT c.*, COALESCE(b.bank_code || ' - ' || b.account_number, 'Tiền mặt') AS account_label
+        SELECT c.*, COALESCE(b.bank_code || ' - ' || b.account_number,
+               CASE WHEN c.channel = 'BANK' THEN 'TK đã xoá' ELSE 'Tiền mặt' END) AS account_label
         FROM cashbook_transactions c
         LEFT JOIN bank_accounts b ON b.id = c.bank_account_id
         {where_sql}
@@ -273,18 +274,57 @@ def get_dashboard_overview() -> Dict[str, Any]:
     }
 
 
-MANUAL_VOUCHER_CATEGORIES = ("OPERATING_EXPENSE", "OTHER_INCOME")
+def _reopen_payment(conn: Any, tx: Any) -> None:
+    """Phiếu tự sinh bị xoá thì khoản tiền đó trở lại thành chưa trả / chưa thu ở chứng từ gốc."""
+    kind, ref, amount = tx["reference_type"], tx["reference_id"], float(tx["amount"])
+    paid_column = "paid_bank" if tx["channel"] == "BANK" else "paid_cash"
+    if kind in ("PURCHASE_INVOICE", "SALES_INVOICE"):
+        table, partners, partner_key = (
+            ("purchase_invoices", "suppliers", "supplier_id")
+            if kind == "PURCHASE_INVOICE"
+            else ("sales_invoices", "customers", "customer_id")
+        )
+        invoice = conn.execute(f"SELECT * FROM {table} WHERE id = ?", (ref,)).fetchone()
+        if not invoice or invoice["status"] == "CANCELLED":
+            return
+        conn.execute(
+            f"UPDATE {table} SET {paid_column} = MAX(0, {paid_column} - ?), paid_total = MAX(0, paid_total - ?), "
+            "debt_amount = debt_amount + ? WHERE id = ?",
+            (amount, amount, amount, ref),
+        )
+        conn.execute(f"UPDATE {partners} SET debt_balance = debt_balance + ? WHERE id = ?", (amount, invoice[partner_key]))
+    elif kind in ("SUPPLIER", "CUSTOMER"):
+        partners = "suppliers" if kind == "SUPPLIER" else "customers"
+        conn.execute(f"UPDATE {partners} SET debt_balance = debt_balance + ? WHERE id = ?", (amount, ref))
+    elif kind == "REPAIR_TICKET":
+        conn.execute("UPDATE repair_tickets SET paid_amount = MAX(0, paid_amount - ?) WHERE id = ?", (amount, ref))
+    elif kind == "PROJECT":
+        project = conn.execute("SELECT * FROM projects WHERE id = ?", (ref,)).fetchone()
+        if not project:
+            return
+        conn.execute("UPDATE projects SET deposit_received = MAX(0, deposit_received - ?) WHERE id = ?", (amount, ref))
+        invoice_id = project["converted_invoice_id"]
+        if not invoice_id:
+            conn.execute("UPDATE projects SET remaining_amount = remaining_amount + ? WHERE id = ?", (amount, ref))
+            return
+        # Đã xuất hoá đơn: tiền cọc từng được trừ vào hoá đơn nên giờ khách còn nợ lại
+        invoice = conn.execute("SELECT * FROM sales_invoices WHERE id = ?", (invoice_id,)).fetchone()
+        if invoice and invoice["status"] != "CANCELLED":
+            conn.execute(
+                "UPDATE sales_invoices SET deposit_deduct = MAX(0, deposit_deduct - ?), debt_amount = debt_amount + ? WHERE id = ?",
+                (amount, amount, invoice_id),
+            )
+            conn.execute("UPDATE customers SET debt_balance = debt_balance + ? WHERE id = ?", (amount, invoice["customer_id"]))
 
 
 def delete_cashbook_voucher(tx_id: int) -> None:
-    """Chỉ xoá phiếu thu/chi lập tay; chứng từ sinh từ bán, nhập, công nợ phải huỷ ở nơi phát sinh."""
+    """Xoá hẳn phiếu thu/chi, tính lại số dư quỹ và công nợ liên quan."""
     with transaction() as conn:
         tx = conn.execute("SELECT * FROM cashbook_transactions WHERE id = ?", (tx_id,)).fetchone()
         if not tx:
             raise ValueError("Không tìm thấy phiếu.")
-        if tx["reference_type"] or tx["category"] not in MANUAL_VOUCHER_CATEGORIES:
-            raise ValueError("Phiếu này sinh tự động từ nghiệp vụ khác (bán, nhập, công nợ, sửa chữa, cọc) nên không xoá tại Sổ quỹ.")
         if tx["channel"] == "BANK" and tx["bank_account_id"]:
             delta = -tx["amount"] if tx["tx_type"] == "INCOME" else tx["amount"]
             conn.execute("UPDATE bank_accounts SET current_balance = current_balance + ? WHERE id = ?", (delta, tx["bank_account_id"]))
+        _reopen_payment(conn, tx)
         conn.execute("DELETE FROM cashbook_transactions WHERE id = ?", (tx_id,))

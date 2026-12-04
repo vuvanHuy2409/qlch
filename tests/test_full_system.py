@@ -309,12 +309,8 @@ def test_pyside6_main_window_offscreen(isolated_env: Path, monkeypatch: pytest.M
     win = MainWindow()
     assert "Thành Lương Mobile" in win.windowTitle()
 
-    # Duyệt qua tất cả 9 trang và thử chế độ Ẩn/Hiện giá vốn F9
+    # Duyệt qua tất cả 9 trang
     for idx in range(win.stack.count()):
         win.switch_page(idx)
-    win.toggle_cost_visibility()
-    assert win.hide_cost_mode is True
-    win.toggle_cost_visibility()
-    assert win.hide_cost_mode is False
     win.close()
     assert app is not None
