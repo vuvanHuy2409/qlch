@@ -28,8 +28,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ui.widgets.suggest import attach_suggestions
 from app.ui.dialogs.imei_dialog import ImeiDialog
-from app.database.electronics_catalog import add_electronics_catalog
 from app.services.product_service import (
     add_imei_direct,
     delete_category,
@@ -41,6 +41,7 @@ from app.services.product_service import (
     list_categories,
     list_imeis,
     list_products,
+    preview_sku,
     save_category,
     save_product,
 )
@@ -64,9 +65,11 @@ class ProductEditorDialog(QDialog):
         form = QFormLayout()
 
         self.inp_sku = QLineEdit(self.product.get("sku", ""))
-        self.inp_sku.setPlaceholderText("Tự sinh nếu để trống")
+        self.inp_sku.setReadOnly(True)
+        self.inp_sku.setToolTip("Tự động theo mẫu: Mã danh mục - số thứ tự")
         self.inp_barcode = QLineEdit(self.product.get("barcode", ""))
         self.inp_name = QLineEdit(self.product.get("name", ""))
+        attach_suggestions(self.inp_name, "product_name")
         self.inp_name.setPlaceholderText("")
 
         self.cmb_cat = QComboBox()
@@ -76,8 +79,14 @@ class ProductEditorDialog(QDialog):
             if self.product.get("category_id") == c["id"]:
                 self.cmb_cat.setCurrentIndex(self.cmb_cat.count() - 1)
 
+        if not self.product.get("id"):
+            self.cmb_cat.currentIndexChanged.connect(self._preview_sku)
+            self._preview_sku()
+
         self.inp_brand = QLineEdit(self.product.get("brand", ""))
+        attach_suggestions(self.inp_brand, "brand")
         self.inp_unit = QLineEdit(self.product.get("unit", "Chiếc"))
+        attach_suggestions(self.inp_unit, "unit")
 
         self.cmb_tracking = QComboBox()
         for k, label in TRACKING_TYPES.items():
@@ -116,6 +125,7 @@ class ProductEditorDialog(QDialog):
         self.spn_warranty.setValue(int(6 if warranty is None else warranty))
 
         self.inp_spec = QLineEdit(self.product.get("specifications", ""))
+        attach_suggestions(self.inp_spec, "specifications")
         self.inp_spec.setPlaceholderText("")
 
         self.cmb_tracking.currentIndexChanged.connect(self._on_tracking_changed)
@@ -150,6 +160,9 @@ class ProductEditorDialog(QDialog):
         btns.addWidget(btn_save)
         lay.addLayout(btns)
 
+    def _preview_sku(self) -> None:
+        self.inp_sku.setText(preview_sku(self.cmb_cat.currentData()))
+
     def _on_tracking_changed(self) -> None:
         tr = self.cmb_tracking.currentData()
         self.spn_stock.setEnabled(tr == "QUANTITY" and not self.product.get("id"))
@@ -159,7 +172,7 @@ class ProductEditorDialog(QDialog):
             self.saved_id = save_product(
                 {
                     "id": self.product.get("id"),
-                    "sku": self.inp_sku.text(),
+                    "sku": self.inp_sku.text() if self.product.get("id") else "",
                     "barcode": self.inp_barcode.text(),
                     "name": self.inp_name.text(),
                     "category_id": self.cmb_cat.currentData(),
@@ -184,7 +197,6 @@ class ProductEditorDialog(QDialog):
 class ProductsView(QWidget):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.hide_cost = False
         self._build_ui()
         self.refresh_data()
 
@@ -204,6 +216,7 @@ class ProductsView(QWidget):
 
         filter_row = QHBoxLayout()
         self.inp_search = QLineEdit()
+        attach_suggestions(self.inp_search, "search_product")
         self.inp_search.setPlaceholderText("Tìm tên, mã, IMEI")
         self.inp_search.textChanged.connect(self._load_products)
 
@@ -272,7 +285,6 @@ class ProductsView(QWidget):
         self.tbl_products.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         for col, width in ((1, 150), (3, 210), (4, 85), (5, 65), (6, 70), (7, 115), (8, 115), (9, 100), (10, 85)):
             self.tbl_products.setColumnWidth(col, width)
-        self.tbl_products.doubleClicked.connect(self._edit_selected_product)
         lay.addWidget(self.tbl_products)
         return w
 
@@ -282,6 +294,7 @@ class ProductsView(QWidget):
 
         bar = QHBoxLayout()
         self.inp_imei_search = QLineEdit()
+        attach_suggestions(self.inp_imei_search, "search_imei")
         self.inp_imei_search.setPlaceholderText("Tìm IMEI, tên máy")
         self.inp_imei_search.textChanged.connect(self._load_imeis)
 
@@ -325,7 +338,6 @@ class ProductsView(QWidget):
         self.tbl_imeis.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.tbl_imeis.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.tbl_imeis.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.tbl_imeis.doubleClicked.connect(lambda _=None: self._edit_selected_imei())
         lay.addWidget(self.tbl_imeis)
         return w
 
@@ -337,11 +349,13 @@ class ProductsView(QWidget):
         form = QFormLayout(grp)
         self.inp_cat_code = QLineEdit()
         self.inp_cat_name = QLineEdit()
+        attach_suggestions(self.inp_cat_name, "category_name")
         self.inp_cat_desc = QLineEdit()
+        attach_suggestions(self.inp_cat_desc, "category_desc")
         btn_save_cat = QPushButton("Lưu")
         btn_save_cat.setProperty("variant", "primary")
         btn_save_cat.clicked.connect(self._save_cat)
-        form.addRow("Mã danh mục:", self.inp_cat_code)
+        form.addRow("Mã danh mục (*):", self.inp_cat_code)
         form.addRow("Tên danh mục (*):", self.inp_cat_name)
         form.addRow("Mô tả:", self.inp_cat_desc)
         btn_new_cat = QPushButton("Thêm mới")
@@ -354,9 +368,6 @@ class ProductsView(QWidget):
         cat_buttons.addWidget(btn_new_cat)
         cat_buttons.addWidget(btn_del_cat)
         form.addRow(cat_buttons)
-        btn_catalog = QPushButton("Thêm mẫu thiết bị điện tử")
-        btn_catalog.clicked.connect(self._add_electronics_catalog)
-        form.addRow("", btn_catalog)
         grp.setMaximumWidth(360)
 
         self.tbl_cats = QTableWidget(0, 3)
@@ -372,26 +383,6 @@ class ProductsView(QWidget):
         lay.addWidget(grp)
         lay.addWidget(self.tbl_cats, 1)
         return w
-
-    def _add_electronics_catalog(self) -> None:
-        if not ask_confirm(
-            self,
-            "Thêm mẫu thiết bị điện tử",
-            "Thêm các nhóm hàng và sản phẩm mẫu (tồn kho 0, giá 0). Dữ liệu đang có được giữ nguyên. Tiếp tục?",
-        ):
-            return
-        try:
-            result = add_electronics_catalog()
-        except Exception as exc:
-            show_error(self, "Lỗi", str(exc))
-            return
-        self.refresh_data()
-        show_info(self, "Đã thêm", f"Thêm {result['categories']} danh mục và {result['products']} sản phẩm.")
-
-    def set_cost_hidden(self, hidden: bool) -> None:
-        self.hide_cost = hidden
-        self.tbl_products.setColumnHidden(7, hidden)
-        self.tbl_imeis.setColumnHidden(4, hidden)
 
     def refresh_data(self) -> None:
         cur_cat = self.cmb_filter_cat.currentData()
@@ -438,7 +429,6 @@ class ProductsView(QWidget):
             self.tbl_products.setItem(i, 8, QTableWidgetItem(format_vnd(p["retail_price"])))
             self.tbl_products.setItem(i, 9, QTableWidgetItem(format_vnd(p["default_design_fee"])))
             self.tbl_products.setItem(i, 10, QTableWidgetItem(f"{p['warranty_months']} tháng"))
-        self.tbl_products.setColumnHidden(7, self.hide_cost)
 
     def _load_imeis(self) -> None:
         d1, d2 = self.imei_date_filter.date_range()
@@ -464,7 +454,6 @@ class ProductsView(QWidget):
             self.tbl_imeis.setItem(i, 6, st_item)
             self.tbl_imeis.setItem(i, 7, QTableWidgetItem(f"{im['warranty_months']}T"))
             self.tbl_imeis.setItem(i, 8, QTableWidgetItem(im["tradein_seller_info"] or im["notes"]))
-        self.tbl_imeis.setColumnHidden(4, self.hide_cost)
 
     def _selected_product_id(self) -> Optional[int]:
         row = self.tbl_products.currentRow()
@@ -519,7 +508,7 @@ class ProductsView(QWidget):
         pid = self._selected_product_id()
         if not pid:
             return
-        if ask_confirm(self, "Xoá sản phẩm", "Bạn có chắc chắn muốn xoá / ngừng kinh doanh sản phẩm này?"):
+        if ask_confirm(self, "Xoá sản phẩm", "Xoá hẳn sản phẩm này cùng tồn kho và IMEI? Không khôi phục được."):
             try:
                 delete_product(pid)
                 self.refresh_data()
@@ -540,8 +529,11 @@ class ProductsView(QWidget):
             cmb_p.addItem(f"{p['sku']} - {p['name']}", p["id"])
         inp_im = QLineEdit()
         inp_color = QLineEdit()
+        attach_suggestions(inp_color, "imei_color")
         inp_storage = QLineEdit()
+        attach_suggestions(inp_storage, "imei_storage")
         inp_cond = QLineEdit("Mới 100%")
+        attach_suggestions(inp_cond, "imei_condition")
         spn_pin = QSpinBox()
         spn_pin.setRange(1, 100)
         spn_pin.setValue(100)

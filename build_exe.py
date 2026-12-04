@@ -81,6 +81,11 @@ def build_executable(onefile: bool = False) -> int:
     for ex in EXCLUDED_HEAVY_MODULES:
         cmd.extend(["--exclude-module", ex])
 
+    # Icon của file .EXE / .APP, và ảnh dùng cho cửa sổ khi chạy bản đóng gói
+    assets = project_root / "app" / "assets"
+    cmd.extend(["--icon", str(assets / ("icon.icns" if sys.platform == "darwin" else "icon.ico"))])
+    cmd.extend(["--add-data", f"{assets / 'icon.png'}{os.pathsep}app/assets"])
+
     cmd.append(str(entry_script))
 
     print("Đang đóng gói Thành Lương Mobile với lệnh:")

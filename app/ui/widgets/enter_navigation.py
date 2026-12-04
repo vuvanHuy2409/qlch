@@ -17,6 +17,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ui.widgets.table_copy import CopyOnDoubleClick
+
 _INPUTS = (QLineEdit, QAbstractSpinBox, QComboBox, QCheckBox)
 
 
@@ -88,6 +90,30 @@ class EnterNavigator(QObject):
         return True
 
 
+class ShowSuggestionsOnClick(QObject):
+    """Bấm vào ô đang trống có gợi ý thì hiện luôn danh sách, không cần gõ trước."""
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if (
+            event.type() == QEvent.Type.MouseButtonRelease
+            and isinstance(obj, QLineEdit)
+            and obj.completer() is not None
+            and not obj.text()
+            and not obj.isReadOnly()
+        ):
+            QTimer.singleShot(0, obj, lambda: show_suggestions(obj))
+        return False
+
+
+def show_suggestions(edit: QLineEdit) -> None:
+    completer = edit.completer()
+    if completer is None or edit.text():
+        return
+    completer.setCompletionPrefix("")
+    if completer.completionCount():
+        completer.complete()
+
+
 class SelectAllOnFocus(QObject):
     """Bấm vào ô số là bôi đen sẵn, gõ đè luôn không phải xoá số 0."""
 
@@ -100,7 +126,7 @@ class SelectAllOnFocus(QObject):
 def install_input_helpers(app: QApplication) -> None:
     if getattr(app, "_tlm_input_helpers", None):
         return
-    helpers = (EnterNavigator(app), SelectAllOnFocus(app))
+    helpers = (EnterNavigator(app), SelectAllOnFocus(app), CopyOnDoubleClick(app), ShowSuggestionsOnClick(app))
     for h in helpers:
         app.installEventFilter(h)
     app._tlm_input_helpers = helpers  # type: ignore[attr-defined]

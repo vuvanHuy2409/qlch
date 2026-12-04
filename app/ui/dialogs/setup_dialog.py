@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ui.widgets.number_inputs import install_phone_format
 from app.services.schedule_service import (
     get_app_setting,
     get_schedule,
@@ -54,8 +55,8 @@ class SetupDialog(QDialog):
 
         lay = QVBoxLayout(self)
         note = QLabel(
-            "Nhập đủ các mục có dấu (*) để vào hệ thống. Thông tin điền sẵn có thể là dữ liệu mẫu, "
-            "hãy kiểm tra kỹ, nhất là số tài khoản nhận tiền."
+            "Nhập đủ các mục có dấu (*) để vào hệ thống. Kiểm tra kỹ thông tin điền sẵn, "
+            "nhất là số tài khoản nhận tiền."
         )
         note.setWordWrap(True)
         lay.addWidget(note)
@@ -64,6 +65,7 @@ class SetupDialog(QDialog):
         form = QFormLayout(grp_shop)
         self.inp_name = QLineEdit(shop.get("shop_name", ""))
         self.inp_phone = QLineEdit(shop.get("phone_primary", ""))
+        install_phone_format(self.inp_phone)
         self.inp_address = QLineEdit(shop.get("address", ""))
         form.addRow("Tên cửa hàng (*):", self.inp_name)
         form.addRow("Số điện thoại (*):", self.inp_phone)

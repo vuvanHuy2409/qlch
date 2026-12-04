@@ -28,11 +28,14 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QColor
 
+from app.ui.widgets.suggest import attach_suggestions
+from app.ui.widgets.number_inputs import install_phone_format
 from app.services.partner_service import get_supplier, list_suppliers
 from app.services.product_service import list_products
 from app.services.purchase_service import (
     cancel_purchase_invoice,
     create_purchase_invoice,
+    delete_purchase_invoice,
     get_purchase_invoice_detail,
     list_purchase_invoices,
 )
@@ -157,10 +160,9 @@ class PurchaseView(QWidget):
         sup_row.addWidget(self.cmb_supplier, 1)
 
         self.inp_seller_name = QLineEdit()
+        attach_suggestions(self.inp_seller_name, "seller_name")
         self.inp_seller_phone = QLineEdit()
-        self.inp_seller_cccd = QLineEdit()
-        self.inp_seller_cccd.setPlaceholderText("")
-        self.inp_seller_cccd.setEnabled(False)
+        install_phone_format(self.inp_seller_phone)
 
         self.spn_ship = make_money_spinbox()
         self.spn_disc = make_money_spinbox()
@@ -183,6 +185,7 @@ class PurchaseView(QWidget):
         self.lbl_debt = QLabel("0 ₫")
         self.lbl_debt.setStyleSheet("font-weight:bold; color:#dc2626;")
         self.inp_notes = QLineEdit()
+        attach_suggestions(self.inp_notes, "purchase_note")
 
         form.addRow("Loại phiếu nhập:", self.cmb_import_type)
         form.addRow("Nhà cung cấp:", sup_row)
@@ -190,7 +193,6 @@ class PurchaseView(QWidget):
         self.lbl_seller = QLabel("Người giao hàng:")
         form.addRow(self.lbl_seller, self.inp_seller_name)
         form.addRow("SĐT liên hệ:", self.inp_seller_phone)
-        form.addRow("Số CCCD:", self.inp_seller_cccd)
         form.addRow("Phí vận chuyển đầu vào:", self.spn_ship)
         form.addRow("Chiết khấu NCC:", self.spn_disc)
         form.addRow("TỔNG GIÁ TRỊ NHẬP:", self.lbl_total)
@@ -242,6 +244,7 @@ class PurchaseView(QWidget):
 
         bar = QHBoxLayout()
         self.inp_hist_search = QLineEdit()
+        attach_suggestions(self.inp_hist_search, "search_purchase")
         self.inp_hist_search.setPlaceholderText("Tìm mã phiếu, nhà cung cấp, SĐT")
         self.inp_hist_search.textChanged.connect(self._load_history)
 
@@ -260,6 +263,10 @@ class PurchaseView(QWidget):
         btn_cancel.setProperty("variant", "danger")
         btn_cancel.clicked.connect(self._cancel_selected_history)
         bar.addWidget(btn_cancel)
+        btn_delete = QPushButton("Xoá phiếu")
+        btn_delete.setProperty("variant", "danger")
+        btn_delete.clicked.connect(self._delete_selected_history)
+        bar.addWidget(btn_delete)
         lay.addLayout(bar)
 
         filter_row = QHBoxLayout()
@@ -283,7 +290,6 @@ class PurchaseView(QWidget):
         self.tbl_history.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
         for col, width in ((1, 150), (2, 135), (3, 100), (4, 190), (6, 125)):
             self.tbl_history.setColumnWidth(col, width)
-        self.tbl_history.doubleClicked.connect(lambda _=None: self._print_selected_history())
         lay.addWidget(self.tbl_history)
         filter_row.addWidget(
             ExportButton(
@@ -362,7 +368,6 @@ class PurchaseView(QWidget):
     def _toggle_import_mode(self) -> None:
         is_trade = self.cmb_import_type.currentData() == "TRADE_IN"
         self.cmb_supplier.setEnabled(not is_trade)
-        self.inp_seller_cccd.setEnabled(is_trade)
         self.lbl_seller.setText("Người bán (*):" if is_trade else "Người giao hàng:")
         self._on_supplier_selected()
 
@@ -506,7 +511,6 @@ class PurchaseView(QWidget):
                     "supplier_id": self.cmb_supplier.currentData() if self.cmb_import_type.currentData() == "SUPPLIER" else None,
                     "seller_name": self.inp_seller_name.text(),
                     "seller_phone": self.inp_seller_phone.text(),
-                    "seller_id_card": self.inp_seller_cccd.text(),
                     "shipping_fee": self.spn_ship.value(),
                     "discount_amount": self.spn_disc.value(),
                     "paid_cash": self.spn_paid_cash.value(),
@@ -519,7 +523,6 @@ class PurchaseView(QWidget):
             self.cart.clear()
             self.inp_seller_name.clear()
             self.inp_seller_phone.clear()
-            self.inp_seller_cccd.clear()
             self.inp_notes.clear()
             self.spn_ship.setValue(0)
             self.spn_disc.setValue(0)
@@ -600,6 +603,25 @@ class PurchaseView(QWidget):
                 show_info(self, "Đã huỷ", "Đã huỷ phiếu nhập và cập nhật lại kho.")
             except Exception as exc:
                 show_error(self, "Không thể huỷ phiếu", str(exc))
+
+    def _delete_selected_history(self) -> None:
+        hid = self._selected_hist_id()
+        if not hid:
+            show_info(self, "Chọn phiếu nhập", "Hãy chọn 1 phiếu nhập trong danh sách.")
+            return
+        code = self.tbl_history.item(self.tbl_history.currentRow(), 1).text()
+        question = (
+            f"Xoá hẳn phiếu {code}? Không khôi phục được.\n"
+            "Hàng còn trong kho, công nợ và sổ quỹ của phiếu được trừ lại; máy đã bán vẫn giữ trong lịch sử bán."
+        )
+        if not ask_confirm(self, "Xoá phiếu nhập", question):
+            return
+        try:
+            delete_purchase_invoice(hid)
+        except Exception as exc:
+            show_error(self, "Không thể xoá", str(exc))
+            return
+        self.refresh_data()
 
     def _selected_hist_id(self) -> Optional[int]:
         row = self.tbl_history.currentRow()

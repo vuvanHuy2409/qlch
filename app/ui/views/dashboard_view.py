@@ -35,11 +35,9 @@ class SevenDayBarChart(QFrame):
         self.setObjectName("Card")
         self.setMinimumHeight(210)
         self.series: List[Dict[str, Any]] = []
-        self.hide_cost: bool = False
 
-    def set_data(self, series: List[Dict[str, Any]], hide_cost: bool = False) -> None:
+    def set_data(self, series: List[Dict[str, Any]]) -> None:
         self.series = series
-        self.hide_cost = hide_cost
         self.update()
 
     def paintEvent(self, event: Any) -> None:
@@ -52,7 +50,7 @@ class SevenDayBarChart(QFrame):
         painter.setPen(QColor("#0f172a"))
         title_font = QFont("Arial", 11, QFont.Weight.Bold)
         painter.setFont(title_font)
-        legend = "Biểu đồ 7 ngày: Doanh thu (Xanh dương)" + ("" if self.hide_cost else " | Giá vốn (Cam) | Lãi gộp (Xanh lá)")
+        legend = "Biểu đồ 7 ngày: Doanh thu (Xanh dương) | Giá vốn (Cam) | Lãi gộp (Xanh lá)"
         painter.drawText(14, 24, legend)
 
         if not self.series:
@@ -85,16 +83,15 @@ class SevenDayBarChart(QFrame):
             rev_h = (rev / max_val) * (plot_h - 14)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor("#2563eb"))
-            rx = cx - (bar_w * 1.6 if not self.hide_cost else bar_w * 0.5)
+            rx = cx - bar_w * 1.6
             painter.drawRoundedRect(QRectF(rx, base_y - rev_h, bar_w, rev_h), 3, 3)
 
-            if not self.hide_cost:
-                cost_h = (cost / max_val) * (plot_h - 14)
-                prof_h = (prof / max_val) * (plot_h - 14)
-                painter.setBrush(QColor("#f59e0b"))
-                painter.drawRoundedRect(QRectF(cx - bar_w * 0.45, base_y - cost_h, bar_w, cost_h), 3, 3)
-                painter.setBrush(QColor("#16a34a"))
-                painter.drawRoundedRect(QRectF(cx + bar_w * 0.7, base_y - prof_h, bar_w, prof_h), 3, 3)
+            cost_h = (cost / max_val) * (plot_h - 14)
+            prof_h = (prof / max_val) * (plot_h - 14)
+            painter.setBrush(QColor("#f59e0b"))
+            painter.drawRoundedRect(QRectF(cx - bar_w * 0.45, base_y - cost_h, bar_w, cost_h), 3, 3)
+            painter.setBrush(QColor("#16a34a"))
+            painter.drawRoundedRect(QRectF(cx + bar_w * 0.7, base_y - prof_h, bar_w, prof_h), 3, 3)
 
             painter.setPen(QColor("#334155"))
             painter.drawText(QRectF(cx - 28, base_y + 6, 56, 20), Qt.AlignmentFlag.AlignCenter, str(item.get("date", "")))
@@ -103,7 +100,6 @@ class SevenDayBarChart(QFrame):
 class DashboardView(QWidget):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.hide_cost = False
         self._build_ui()
         self.refresh_data()
 
@@ -183,10 +179,6 @@ class DashboardView(QWidget):
         bottom_row.addWidget(grp_rep, 1)
         root.addLayout(bottom_row, 1)
 
-    def set_cost_hidden(self, hidden: bool) -> None:
-        self.hide_cost = hidden
-        self.refresh_data()
-
     def refresh_data(self) -> None:
         data = get_dashboard_overview()
         td = data["today"]
@@ -202,18 +194,14 @@ class DashboardView(QWidget):
             f"Công nợ phải thu khách: {format_vnd(mo['customer_receivable'])}",
         )
 
-        if self.hide_cost:
-            self.card_month_profit.set_values("•••••••• ₫", "Đang bật chế độ ẩn giá vốn & lợi nhuận")
-            self.card_inv.set_values("•••••••• ₫", "Đang ẩn giá vốn tồn kho")
-        else:
-            self.card_month_profit.set_values(
-                format_vnd(mo["net_profit"]),
-                f"Lãi gộp: {format_vnd(mo['gross_profit'])} | Chi VH: {format_vnd(mo['operating_expense'])}",
-            )
-            self.card_inv.set_values(
-                format_vnd(mo["inventory_value"]),
-                f"Công nợ phải trả NCC: {format_vnd(mo['supplier_payable'])}",
-            )
+        self.card_month_profit.set_values(
+            format_vnd(mo["net_profit"]),
+            f"Lãi gộp: {format_vnd(mo['gross_profit'])} | Chi VH: {format_vnd(mo['operating_expense'])}",
+        )
+        self.card_inv.set_values(
+            format_vnd(mo["inventory_value"]),
+            f"Công nợ phải trả NCC: {format_vnd(mo['supplier_payable'])}",
+        )
 
         self.card_cash.set_values(format_vnd(funds["cash_balance"]), "Tiền mặt thực tế trong két")
         self.card_bank.set_values(
@@ -221,7 +209,7 @@ class DashboardView(QWidget):
             f"{len(funds['banks'])} tài khoản ngân hàng hoạt động",
         )
 
-        self.chart.set_data(data["daily_series"], hide_cost=self.hide_cost)
+        self.chart.set_data(data["daily_series"])
 
         # Bảng tồn kho thấp
         low = data["low_stock"]

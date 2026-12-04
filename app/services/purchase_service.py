@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from app.database.connection import get_connection, transaction
 from app.services.product_service import sync_product_imei_stock
-from app.utils.text_format import clean_spaces, format_name
+from app.utils.text_format import clean_phone, clean_spaces, format_name
 
 
 def _next_purchase_code(conn: Any) -> str:
@@ -70,7 +70,7 @@ def create_purchase_invoice(payload: Dict[str, Any]) -> Dict[str, Any]:
     with transaction() as conn:
         inv_code = _next_purchase_code(conn)
         seller_name = format_name(payload.get("seller_name"))
-        seller_phone = clean_spaces(payload.get("seller_phone"))
+        seller_phone = clean_phone(payload.get("seller_phone"))
         seller_cccd = (payload.get("seller_id_card") or "").strip()
 
         # seller_name = người giao/bán; tên Nhà cung cấp lấy riêng từ bảng suppliers
@@ -371,3 +371,49 @@ def cancel_purchase_invoice(invoice_id: int) -> None:
             )
         conn.execute("DELETE FROM cashbook_transactions WHERE reference_type = 'PURCHASE_INVOICE' AND reference_id = ?", (invoice_id,))
         conn.execute("UPDATE purchase_invoices SET status = 'CANCELLED' WHERE id = ?", (invoice_id,))
+
+
+def delete_purchase_invoice(invoice_id: int) -> None:
+    """Xoá hẳn phiếu nhập kể cả khi hàng đã bán: gỡ phần còn trong kho, công nợ và Sổ quỹ của phiếu."""
+    with transaction() as conn:
+        inv = conn.execute("SELECT * FROM purchase_invoices WHERE id = ?", (invoice_id,)).fetchone()
+        if not inv:
+            raise ValueError("Phiếu nhập không tồn tại.")
+
+        if inv["status"] != "CANCELLED":  # phiếu đã huỷ thì kho và tiền đã hoàn tác rồi
+            for it in conn.execute("SELECT * FROM purchase_items WHERE purchase_invoice_id = ?", (invoice_id,)).fetchall():
+                prod = conn.execute("SELECT * FROM products WHERE id = ?", (it["product_id"],)).fetchone()
+                if not prod:
+                    continue
+                if it["tracking_type"] == "IMEI":
+                    # Máy đã bán giữ lại để tra bảo hành, chỉ gỡ máy còn trong kho
+                    conn.execute(
+                        "DELETE FROM product_imeis WHERE purchase_invoice_id = ? AND product_id = ? AND status = 'IN_STOCK'",
+                        (invoice_id, prod["id"]),
+                    )
+                    sync_product_imei_stock(conn, int(prod["id"]))
+                    continue
+                before, qty = float(prod["stock_qty"]), float(it["quantity"])
+                after = max(0.0, before - qty)
+                cost = float(prod["cost_price"])
+                if after > 0:
+                    restored = (before * cost - qty * float(it["effective_unit_cost"])) / after
+                    cost = round(restored, 2) if restored > 0 else cost
+                conn.execute("UPDATE products SET stock_qty = ?, cost_price = ? WHERE id = ?", (after, cost, prod["id"]))
+
+            conn.execute(
+                "UPDATE suppliers SET total_purchased = MAX(0, total_purchased - ?), debt_balance = MAX(0, debt_balance - ?) "
+                "WHERE id = ?",
+                (float(inv["total_amount"]), float(inv["debt_amount"]), inv["supplier_id"]),
+            )
+
+        paid = "reference_type = 'PURCHASE_INVOICE' AND reference_id = ?"
+        for tx in conn.execute(f"SELECT * FROM cashbook_transactions WHERE {paid}", (invoice_id,)).fetchall():
+            if tx["channel"] == "BANK" and tx["bank_account_id"]:
+                conn.execute(
+                    "UPDATE bank_accounts SET current_balance = current_balance + ? WHERE id = ?",
+                    (tx["amount"], tx["bank_account_id"]),
+                )
+        conn.execute(f"DELETE FROM cashbook_transactions WHERE {paid}", (invoice_id,))
+        conn.execute("DELETE FROM stock_movements WHERE reference_code = ?", (inv["invoice_code"],))
+        conn.execute("DELETE FROM purchase_invoices WHERE id = ?", (invoice_id,))

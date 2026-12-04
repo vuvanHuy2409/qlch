@@ -27,6 +27,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ui.widgets.customer_suggest import attach_customer_suggestions
+from app.ui.widgets.suggest import attach_suggestions
+from app.ui.widgets.number_inputs import install_phone_format
 from app.services.project_service import delete_project
 from app.services.product_service import list_imeis, list_products
 from app.services.project_service import (
@@ -53,7 +56,6 @@ class ProjectsView(QWidget):
     ) -> None:
         super().__init__(parent)
         self.on_push_to_pos = on_push_to_pos
-        self.hide_cost = False
         self.current_id: Optional[int] = None
         self.part_rows: List[Dict[str, Any]] = []
         self._updating_tbl = False
@@ -76,6 +78,7 @@ class ProjectsView(QWidget):
 
         s_bar = QVBoxLayout()
         self.inp_search = QLineEdit()
+        attach_suggestions(self.inp_search, "search_project")
         self.inp_search.setPlaceholderText("Tìm tên, khách")
         self.inp_search.textChanged.connect(self._load_saved_list)
         btn_new = QPushButton("Tạo mới")
@@ -127,6 +130,7 @@ class ProjectsView(QWidget):
         m_form = QFormLayout(meta_grp)
         m_row1 = QHBoxLayout()
         self.inp_title = QLineEdit()
+        attach_suggestions(self.inp_title, "project_name")
         self.inp_title.setPlaceholderText("")
         self.cmb_bank = QComboBox()
         m_row1.addWidget(self.inp_title, 2)
@@ -137,8 +141,11 @@ class ProjectsView(QWidget):
         self.inp_cust_name = QLineEdit()
         self.inp_cust_name.setPlaceholderText("Tên khách")
         self.inp_cust_phone = QLineEdit()
+        install_phone_format(self.inp_cust_phone)
+        self.cust_completers = attach_customer_suggestions(self.inp_cust_name, self.inp_cust_phone)
         self.inp_cust_phone.setPlaceholderText("Số điện thoại")
         self.inp_note = QLineEdit()
+        attach_suggestions(self.inp_note, "project_note")
         self.inp_note.setPlaceholderText("Ghi chú")
         m_row2.addWidget(self.inp_cust_name, 1)
         m_row2.addWidget(self.inp_cust_phone, 1)
@@ -237,13 +244,6 @@ class ProjectsView(QWidget):
         split.addWidget(right)
         split.setStretchFactor(0, 1)
         split.setStretchFactor(1, 3)
-
-    def set_cost_hidden(self, hidden: bool) -> None:
-        self.hide_cost = hidden
-        self.tbl_parts.setColumnHidden(2, hidden)
-        self.spn_design_cost.setVisible(not hidden)
-        self.lbl_design_cost_row.setVisible(not hidden)
-        self._recalc_cards()
 
     def refresh_data(self) -> None:
         cur_b = self.cmb_bank.currentData()
@@ -419,7 +419,6 @@ class ProjectsView(QWidget):
             btn_rm.clicked.connect(lambda _, row_i=idx: self._remove_part(row_i))
             self.tbl_parts.setCellWidget(idx, 5, btn_rm)
 
-        self.tbl_parts.setColumnHidden(2, self.hide_cost)
         self._updating_tbl = False
         self._recalc_cards()
 
@@ -475,18 +474,14 @@ class ProjectsView(QWidget):
             format_vnd(n["total_sell"]),
             f"Linh kiện: {format_vnd(n['parts_sell'])} | Giảm: {format_vnd(n['discount'])}",
         )
-        if self.hide_cost:
-            self.card_input_cost.set_values("•••••••• ₫", "Đang ẩn giá vốn (F9)")
-            self.card_profit.set_values("•••••••• ₫", "Đang ẩn tiền lãi (F9)")
-        else:
-            self.card_input_cost.set_values(
-                format_vnd(n["total_cost"]),
-                f"Vốn LK: {format_vnd(n['parts_cost'])} + Phụ phí: {format_vnd(n['extra_cost'])}",
-            )
-            self.card_profit.set_values(
-                format_vnd(n["profit"]),
-                f"Tỷ suất lợi nhuận: {n['margin']:.1f}%",
-            )
+        self.card_input_cost.set_values(
+            format_vnd(n["total_cost"]),
+            f"Vốn LK: {format_vnd(n['parts_cost'])} + Phụ phí: {format_vnd(n['extra_cost'])}",
+        )
+        self.card_profit.set_values(
+            format_vnd(n["profit"]),
+            f"Tỷ suất lợi nhuận: {n['margin']:.1f}%",
+        )
 
     def _build_full_items_payload(self) -> List[Dict[str, Any]]:
         full = list(self.part_rows)

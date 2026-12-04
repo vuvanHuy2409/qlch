@@ -17,14 +17,21 @@ def format_name(raw: str | None) -> str:
     return text
 
 
-def format_phone(raw: str | None) -> str:
-    """0909111222 -> 0909 111 222. Chuỗi không phải số điện thoại thông thường được giữ nguyên."""
-    text = clean_spaces(raw)
+def format_phone(raw: str | None, partial: bool = False) -> str:
+    """0909111222 -> 0909.111.222. Chuỗi không phải số điện thoại thông thường được giữ nguyên.
+
+    partial=True dùng khi đang gõ dở: chèn dấu chấm ngay khi đủ nhóm.
+    """
+    text = str(raw or "") if partial else clean_spaces(raw)
     if not re.fullmatch(r"[\d .\-]+", text):
         return text
     digits = re.sub(r"\D", "", text)
-    if len(digits) == 10:
-        return f"{digits[:4]} {digits[4:7]} {digits[7:]}"
-    if len(digits) == 11:
-        return f"{digits[:4]} {digits[4:7]} {digits[7:]}"
-    return text
+    if len(digits) > 11 or (not partial and len(digits) < 10):
+        return text
+    return ".".join(part for part in (digits[:4], digits[4:7], digits[7:]) if part)
+
+
+def clean_phone(raw: str | None) -> str:
+    """Bỏ dấu chấm / khoảng trắng trước khi lưu để tìm kiếm và đối chiếu khách hàng được chính xác."""
+    text = clean_spaces(raw)
+    return re.sub(r"\D", "", text) if re.fullmatch(r"[\d .\-]+", text) else text

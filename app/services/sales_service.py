@@ -6,6 +6,7 @@ import calendar
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 
+from app.utils.text_format import clean_phone
 from app.database.connection import get_connection, transaction
 from app.services.product_service import sync_product_imei_stock
 from app.utils.vietqr import strip_accents_ascii
@@ -95,7 +96,7 @@ def create_sales_invoice(payload: Dict[str, Any]) -> Dict[str, Any]:
     with transaction() as conn:
         inv_code = _next_sales_code(conn)
         cust_name = (payload.get("customer_name") or "").strip()
-        cust_phone = (payload.get("customer_phone") or "").strip()
+        cust_phone = clean_phone(payload.get("customer_phone"))
         cust_addr = (payload.get("customer_address") or "").strip()
 
         if customer_id:
@@ -106,7 +107,7 @@ def create_sales_invoice(payload: Dict[str, Any]) -> Dict[str, Any]:
                 cust_addr = cust_addr or crow["address"]
         elif cust_name and cust_phone:
             # Tự động tìm hoặc tạo khách hàng mới theo SĐT để lưu lịch sử bảo hành!
-            found_c = conn.execute("SELECT id, address FROM customers WHERE phone = ?", (cust_phone,)).fetchone()
+            found_c = conn.execute("SELECT id, address FROM customers WHERE REPLACE(REPLACE(phone, ' ', ''), '.', '') = ?", (cust_phone,)).fetchone()
             if found_c:
                 customer_id = int(found_c["id"])
                 cust_addr = cust_addr or found_c["address"]
@@ -487,34 +488,85 @@ def cancel_sales_invoice(invoice_id: int, reason: str = "Huỷ đơn & hoàn kho
         conn.execute("UPDATE sales_invoices SET status = 'CANCELLED', notes = notes || ' | [ĐÃ HUỶ: ' || ? || ']' WHERE id = ?", (reason, invoice_id))
 
 
-def lookup_warranty_records(keyword: str) -> List[Dict[str, Any]]:
-    """Tra cứu nhanh thông tin Bảo hành theo IMEI, SĐT khách hoặc Mã hoá đơn."""
-    kw = f"%{keyword.strip()}%"
-    if not keyword.strip():
-        return []
-    sql = """
-        SELECT
-            si.item_name,
-            si.imei_display,
-            si.warranty_months,
-            si.warranty_expire_date,
-            si.line_total,
-            s.id AS invoice_id,
-            s.invoice_code,
-            s.invoice_date,
-            s.customer_name,
-            s.customer_phone
+def lookup_warranty_records(keyword: str = "") -> List[Dict[str, Any]]:
+    """Danh sách bảo hành: máy bán ra có bảo hành và thiết bị thêm tay.
+
+    Để trống thì liệt kê mọi máy có bảo hành; có từ khoá thì tìm theo tên hàng, IMEI, khách, SĐT, mã hoá đơn.
+    """
+    word = keyword.strip()
+    kw = f"%{word}%"
+    # SĐT lưu dạng số liền nên cho phép gõ kèm dấu chấm / khoảng trắng
+    phone_kw = f"%{clean_phone(word)}%"
+    sold = """
+        SELECT si.item_name, si.imei_display, si.warranty_months, si.warranty_expire_date, si.line_total,
+               s.id AS invoice_id, s.invoice_code, s.invoice_date, s.customer_name, s.customer_phone,
+               si.id AS sales_item_id, NULL AS device_id
         FROM sales_items si
         JOIN sales_invoices s ON s.id = si.sales_invoice_id
-        WHERE s.status = 'COMPLETED'
-          AND (
-              si.imei_display LIKE ?
-              OR s.customer_phone LIKE ?
-              OR s.customer_name LIKE ?
-              OR s.invoice_code LIKE ?
-          )
-        ORDER BY s.id DESC
-        LIMIT 50
+        WHERE s.status = 'COMPLETED' AND {cond}
     """
+    manual = """
+        SELECT item_name, imei_serial, warranty_months, expire_date, 0,
+               NULL, 'Thêm tay', start_date, customer_name, customer_phone,
+               NULL, id
+        FROM warranty_devices
+        WHERE {cond}
+    """
+    if word:
+        sold_cond = (
+            "(si.item_name LIKE ? OR si.imei_display LIKE ? OR s.customer_phone LIKE ? "
+            "OR s.customer_name LIKE ? OR s.invoice_code LIKE ?)"
+        )
+        manual_cond = "(item_name LIKE ? OR imei_serial LIKE ? OR customer_phone LIKE ? OR customer_name LIKE ?)"
+        params = [kw, kw, phone_kw, kw, kw, kw, kw, phone_kw, kw]
+    else:
+        sold_cond, manual_cond, params = "si.warranty_months > 0", "1 = 1", []
+    sql = (
+        f"{sold.format(cond=sold_cond)} UNION ALL {manual.format(cond=manual_cond)} "
+        "ORDER BY invoice_date DESC LIMIT 500"
+    )
     with get_connection() as conn:
-        return [dict(r) for r in conn.execute(sql, (kw, kw, kw, kw)).fetchall()]
+        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+def add_warranty_device(data: Dict[str, Any]) -> int:
+    """Gán bảo hành cho một thiết bị không đi qua hoá đơn bán."""
+    item_name = (data.get("item_name") or "").strip()
+    if not item_name:
+        raise ValueError("Vui lòng nhập tên thiết bị.")
+    months = int(data.get("warranty_months", 0) or 0)
+    if months <= 0:
+        raise ValueError("Số tháng bảo hành phải lớn hơn 0.")
+    start = (data.get("start_date") or datetime.now().strftime("%Y-%m-%d")).strip()
+    try:
+        datetime.strptime(start, "%Y-%m-%d")
+    except ValueError:
+        raise ValueError("Ngày bắt đầu cần đúng dạng NĂM-THÁNG-NGÀY, ví dụ 2026-12-31.") from None
+    with transaction() as conn:
+        cur = conn.execute(
+            """INSERT INTO warranty_devices
+               (customer_name, customer_phone, item_name, imei_serial, start_date, warranty_months, expire_date, notes)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                (data.get("customer_name") or "").strip(),
+                clean_phone(data.get("customer_phone")),
+                item_name,
+                (data.get("imei_serial") or "").strip(),
+                start,
+                months,
+                _calc_warranty_expire(start, months),
+                (data.get("notes") or "").strip(),
+            ),
+        )
+        return int(cur.lastrowid)
+
+
+def remove_warranty_record(sales_item_id: Optional[int] = None, device_id: Optional[int] = None) -> None:
+    """Gỡ khỏi danh sách bảo hành: xoá hẳn thiết bị thêm tay, hoặc bỏ bảo hành của dòng hàng đã bán."""
+    with transaction() as conn:
+        if device_id:
+            conn.execute("DELETE FROM warranty_devices WHERE id = ?", (device_id,))
+        elif sales_item_id:
+            conn.execute(
+                "UPDATE sales_items SET warranty_months = 0, warranty_expire_date = '' WHERE id = ?", (sales_item_id,)
+            )

@@ -201,7 +201,7 @@ def export_purchase_invoice_excel(
     ws["D1"].font = Font(size=13, bold=True)
     ws["D2"] = f"Mã phiếu: {code} | Ngày: {invoice.get('invoice_date', '')}"
     if invoice.get("import_type") == "TRADE_IN":
-        ws["A4"] = f"Người bán: {invoice.get('seller_name') or '—'} | SĐT: {format_phone(invoice.get('seller_phone')) or '—'} | CCCD: {invoice.get('seller_id_card') or '—'}"
+        ws["A4"] = f"Người bán: {invoice.get('seller_name') or '—'} | SĐT: {format_phone(invoice.get('seller_phone')) or '—'}"
     else:
         ws["A4"] = f"Nhà cung cấp: {invoice.get('supplier_name') or '—'}"
         ws["A5"] = f"Người giao hàng: {invoice.get('seller_name') or '—'} | SĐT: {format_phone(invoice.get('seller_phone')) or '—'}"

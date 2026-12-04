@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from app.utils.text_format import clean_phone
 from app.database.connection import get_connection, transaction
 
 
@@ -62,7 +63,7 @@ def save_repair_ticket(data: Dict[str, Any]) -> Dict[str, Any]:
                 (
                     (data.get("ticket_type") or "REPAIR").strip(),
                     cust_name,
-                    (data.get("customer_phone") or "").strip(),
+                    clean_phone(data.get("customer_phone")),
                     device_model,
                     (data.get("imei_serial") or "").strip(),
                     (data.get("device_passcode") or "").strip(),
@@ -124,7 +125,7 @@ def save_repair_ticket(data: Dict[str, Any]) -> Dict[str, Any]:
                     tcode,
                     (data.get("ticket_type") or "REPAIR").strip(),
                     cust_name,
-                    (data.get("customer_phone") or "").strip(),
+                    clean_phone(data.get("customer_phone")),
                     device_model,
                     (data.get("imei_serial") or "").strip(),
                     (data.get("device_passcode") or "").strip(),

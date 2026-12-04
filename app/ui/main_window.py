@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
+from PySide6.QtGui import QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -21,6 +21,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ui.widgets.suggest import attach_suggestions
+from app.utils.text_format import format_phone
 from app.config import PathManager
 from app.services.schedule_service import get_schedule, run_due_backups
 from app.services.settings_service import get_shop_settings, run_auto_backup_if_enabled
@@ -44,7 +46,6 @@ class MainWindow(QMainWindow):
         self.user = user
         self.logout_requested = False
         self._backup_warned = False
-        self.hide_cost_mode = False
         self.nav_buttons: List[QPushButton] = []
         app = QApplication.instance()
         apply_light_theme(app)
@@ -96,37 +97,24 @@ class MainWindow(QMainWindow):
         tb_lay = QHBoxLayout(topbar)
         tb_lay.setContentsMargins(16, 6, 16, 6)
 
-        self.lbl_brand = QLabel("THÀNH LƯƠNG MOBILE")
-        self.lbl_brand.setStyleSheet("color:#ffffff; font-size:18px; font-weight:800; letter-spacing:0.5px;")
-
         self.lbl_hotline = QLabel("")
-        self.lbl_hotline.setStyleSheet("color:#93c5fd; font-size:12px; font-weight:600; margin-left:10px;")
+        self.lbl_hotline.setStyleSheet("color:#93c5fd; font-size:12px; font-weight:600;")
 
         self.inp_global_lookup = QLineEdit()
+        attach_suggestions(self.inp_global_lookup, "search_warranty")
         self.inp_global_lookup.setProperty("keepEnter", True)
         self.inp_global_lookup.setPlaceholderText("Tra bảo hành: IMEI / SĐT")
         self.inp_global_lookup.setMaximumWidth(330)
         self.inp_global_lookup.returnPressed.connect(self._on_global_lookup)
 
-        self.btn_toggle_cost = QPushButton("Ẩn giá vốn (F9)")
-        self.btn_toggle_cost.setProperty("variant", "warning")
-        self.btn_toggle_cost.clicked.connect(self.toggle_cost_visibility)
-
         btn_quick_settings = QPushButton("Cài đặt")
         btn_quick_settings.clicked.connect(lambda: self.switch_page(8))
 
-        tb_lay.addWidget(self.lbl_brand)
         tb_lay.addWidget(self.lbl_hotline)
         tb_lay.addStretch()
         tb_lay.addWidget(self.inp_global_lookup)
-        tb_lay.addWidget(self.btn_toggle_cost)
         tb_lay.addWidget(btn_quick_settings)
         root_v.addWidget(topbar)
-
-        act_f9 = QAction("Toggle Cost", self)
-        act_f9.setShortcut(QKeySequence(Qt.Key.Key_F9))
-        act_f9.triggered.connect(self.toggle_cost_visibility)
-        self.addAction(act_f9)
 
         # ==================== SIDEBAR TRÁI + STACKED VIEWS ====================
         body_h = QHBoxLayout()
@@ -225,21 +213,6 @@ class MainWindow(QMainWindow):
         if hasattr(current_w, "refresh_data"):
             current_w.refresh_data()
 
-    def toggle_cost_visibility(self) -> None:
-        self.hide_cost_mode = not self.hide_cost_mode
-        if self.hide_cost_mode:
-            self.btn_toggle_cost.setText("Hiện giá vốn (F9)")
-            self.btn_toggle_cost.setProperty("variant", "success")
-        else:
-            self.btn_toggle_cost.setText("Ẩn giá vốn (F9)")
-            self.btn_toggle_cost.setProperty("variant", "warning")
-        self.btn_toggle_cost.style().unpolish(self.btn_toggle_cost)
-        self.btn_toggle_cost.style().polish(self.btn_toggle_cost)
-
-        for view in (self.view_dashboard, self.view_pos, self.view_projects, self.view_invoices, self.view_products):
-            if hasattr(view, "set_cost_hidden"):
-                view.set_cost_hidden(self.hide_cost_mode)
-
     def _on_global_lookup(self) -> None:
         q = self.inp_global_lookup.text().strip()
         if not q:
@@ -256,11 +229,10 @@ class MainWindow(QMainWindow):
     def refresh_branding_and_status(self) -> None:
         shop = get_shop_settings()
         shop_name = shop.get("shop_name") or "Thành Lương Mobile"
-        phones = [p.strip() for p in [shop.get("phone_primary", ""), shop.get("phone_secondary", "")] if str(p or "").strip()]
+        phones = [format_phone(p) for p in [shop.get("phone_primary", ""), shop.get("phone_secondary", "")] if str(p or "").strip()]
         phone_str = " | ".join(phones) if phones else "Chưa thêm SĐT (Vào Cài đặt để thêm)"
 
         self.setWindowTitle(f"{shop_name} — Bán hàng Điện tử, Hoá đơn Nhỏ Dài & Bảng Tính Giá")
-        self.lbl_brand.setText(shop_name.upper())
         self.lbl_hotline.setText(f"Hotline: {phone_str}")
 
         cfg = PathManager.load()

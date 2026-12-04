@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+import zlib
+from datetime import datetime
 from pathlib import Path
+from typing import List
 
-from app.config import DEFAULT_SHOP_NAME
-from app.database.connection import transaction
+from app.config import DEFAULT_SHOP_NAME, PathManager
+from app.database.connection import get_connection, transaction
+from app.utils.error_log import write_log
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS shop_settings (
@@ -330,6 +334,19 @@ CREATE TABLE IF NOT EXISTS repair_tickets (
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS warranty_devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_name TEXT DEFAULT '',
+    customer_phone TEXT DEFAULT '',
+    item_name TEXT NOT NULL,
+    imei_serial TEXT DEFAULT '',
+    start_date TEXT NOT NULL,
+    warranty_months INTEGER NOT NULL DEFAULT 6,
+    expire_date TEXT NOT NULL,
+    notes TEXT DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS cashbook_transactions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     tx_code TEXT UNIQUE NOT NULL,
@@ -433,8 +450,88 @@ def _seed_defaults(conn: sqlite3.Connection) -> None:
     )
 
 
+def _missing_columns(conn: sqlite3.Connection, latest: sqlite3.Connection) -> List[tuple]:
+    """So từng bảng đang có với cấu trúc mới nhất, trả về (bảng, thông tin cột còn thiếu)."""
+    missing: List[tuple] = []
+    for (table,) in latest.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"):
+        have = {row[1].lower() for row in conn.execute(f"PRAGMA table_info({table})")}
+        if not have:
+            continue  # bảng chưa tồn tại sẽ được SCHEMA_SQL tạo mới
+        missing.extend((table, col) for col in latest.execute(f"PRAGMA table_info({table})") if col[1].lower() not in have)
+    return missing
+
+
+def _add_column(conn: sqlite3.Connection, latest: sqlite3.Connection, table: str, column: tuple) -> None:
+    _, name, col_type, not_null, default, _ = column
+    sql = f"ALTER TABLE {table} ADD COLUMN {name} {col_type}"
+    if default == "CURRENT_TIMESTAMP":
+        # SQLite không cho ALTER với mặc định động: điền dòng cũ, dòng mới do trigger lo
+        conn.execute(sql)
+        conn.execute(f"UPDATE {table} SET {name} = CURRENT_TIMESTAMP")
+        conn.execute(
+            f"CREATE TRIGGER IF NOT EXISTS trg_{table}_{name} AFTER INSERT ON {table} WHEN NEW.{name} IS NULL "
+            f"BEGIN UPDATE {table} SET {name} = CURRENT_TIMESTAMP WHERE rowid = NEW.rowid; END"
+        )
+        return
+    if default is None and not_null:
+        default = "''" if col_type.upper() == "TEXT" else "0"
+    if not_null:
+        sql += " NOT NULL"
+    if default is not None:
+        sql += f" DEFAULT {default}"
+    for fk in latest.execute(f"PRAGMA foreign_key_list({table})"):
+        if fk[3] == name and default is None:
+            sql += f" REFERENCES {fk[2]}({fk[4]}) ON DELETE {fk[6]}"
+    conn.execute(sql)
+
+
+def _schema_signature() -> int:
+    """Đổi mỗi khi phần mềm mới có cấu trúc CSDL khác."""
+    return zlib.crc32(SCHEMA_SQL.encode("utf-8")) & 0x7FFFFFFF
+
+
+def _backup_before_upgrade(conn: sqlite3.Connection) -> None:
+    backup_dir = PathManager.load().backup_path
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    backup = sqlite3.connect(str(backup_dir / f"truoc_dong_bo_{datetime.now():%Y%m%d_%H%M%S}.db"))
+    try:
+        conn.backup(backup)
+    finally:
+        backup.close()
+
+
+def sync_schema(db_path: Path | None = None) -> List[str]:
+    """Bổ sung các trường còn thiếu vào CSDL sẵn có của người dùng, giữ nguyên dữ liệu.
+
+    CSDL có dữ liệu mà cấu trúc khác bản đang chạy thì sao lưu trước. Trả về danh sách "bảng.cột" đã thêm.
+    """
+    latest = sqlite3.connect(":memory:")
+    try:
+        latest.executescript(SCHEMA_SQL)
+        with get_connection(db_path) as conn:
+            missing = _missing_columns(conn, latest)
+            has_data = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table'").fetchone() is not None
+            outdated = conn.execute("PRAGMA user_version").fetchone()[0] != _schema_signature()
+            if has_data and (missing or outdated):
+                _backup_before_upgrade(conn)
+            if not missing:
+                return []
+        with transaction(db_path) as conn:
+            conn.execute("BEGIN")
+            for table, column in missing:
+                _add_column(conn, latest, table, column)
+    finally:
+        latest.close()
+    added = [f"{table}.{column[1]}" for table, column in missing]
+    write_log("Đồng bộ CSDL", "Đã thêm trường: " + ", ".join(added), level="ĐỒNG BỘ")
+    return added
+
+
 def init_db(db_path: Path | None = None) -> None:
-    """Khởi tạo đầy đủ bảng dữ liệu và thông tin mặc định Thành Lương Mobile."""
+    """Đồng bộ CSDL cũ lên cấu trúc mới nhất, tạo bảng còn thiếu và dữ liệu mặc định."""
+    # Thêm cột trước, vì chỉ mục trong SCHEMA_SQL cần cột đã tồn tại
+    sync_schema(db_path)
     with transaction(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
         _seed_defaults(conn)
+        conn.execute(f"PRAGMA user_version = {_schema_signature()}")

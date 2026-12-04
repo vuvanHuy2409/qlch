@@ -63,7 +63,7 @@ def _cached_qr_qimage(bank_bin: str, account_number: str, amount_int: int, note:
 
 
 def _format_shop_phones(shop: Dict[str, Any]) -> str:
-    phones = [str(p).strip() for p in [shop.get("phone_primary", ""), shop.get("phone_secondary", "")] if str(p or "").strip()]
+    phones = [format_phone(p) for p in [shop.get("phone_primary", ""), shop.get("phone_secondary", "")] if str(p or "").strip()]
     return " - ".join(phones) if phones else "Chưa thêm SĐT (Cài đặt)"
 
 
@@ -186,7 +186,7 @@ def _draw_or_measure_tall_receipt(
         draw_kv_row("Ngày giờ:", inv_date, f_body, f_body)
     draw_kv_row("Khách hàng:", cust_name, f_body, f_body_b)
     if cust_phone:
-        draw_kv_row("Số điện thoại:", cust_phone, f_body, f_body_b)
+        draw_kv_row("Số điện thoại:", format_phone(cust_phone), f_body, f_body_b)
 
     y += 4.0
     # Thanh tiêu đề bảng sản phẩm
@@ -677,7 +677,6 @@ def render_purchase_invoice_html(invoice: Dict[str, Any], items: List[Dict[str, 
         partner = [
             ("Người bán", invoice.get("seller_name")),
             ("Số điện thoại", format_phone(invoice.get("seller_phone"))),
-            ("Số CCCD", invoice.get("seller_id_card")),
         ]
         signer = "Người bán"
     else:

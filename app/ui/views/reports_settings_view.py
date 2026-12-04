@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ui.widgets.number_inputs import install_phone_format
 from app.services.printer_service import describe_printer, print_test_page, probe_printer
 from app.services.schedule_service import backup_to_destination, get_schedule, save_schedule
 from app.ui.widgets.backup_schedule import BackupScheduleForm
@@ -77,8 +78,10 @@ class ReportsSettingsView(QWidget):
         self.inp_shop_name = QLineEdit()
         self.inp_slogan = QLineEdit()
         self.inp_phone_1 = QLineEdit()
+        install_phone_format(self.inp_phone_1)
         self.inp_phone_1.setPlaceholderText("")
         self.inp_phone_2 = QLineEdit()
+        install_phone_format(self.inp_phone_2)
         self.inp_phone_2.setPlaceholderText("")
         self.inp_address = QLineEdit()
         self.inp_email = QLineEdit()

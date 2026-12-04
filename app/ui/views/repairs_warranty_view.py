@@ -24,8 +24,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ui.widgets.customer_suggest import attach_customer_suggestions
+from app.ui.widgets.suggest import attach_suggestions
+from app.utils.text_format import format_phone
+from app.ui.widgets.number_inputs import install_phone_format
 from app.services.repair_service import delete_repair_ticket, get_repair_ticket, list_repair_tickets, save_repair_ticket
-from app.services.sales_service import lookup_warranty_records
+from app.services.sales_service import lookup_warranty_records, remove_warranty_record
+from app.ui.dialogs.warranty_dialog import WarrantyDeviceDialog
 from app.services.settings_service import get_shop_settings, list_bank_accounts
 from app.ui.dialogs.qr_preview_dialog import QrPaymentDialog
 from app.ui.theme import ask_confirm, make_money_spinbox, show_error, show_info
@@ -61,6 +66,7 @@ class RepairsWarrantyView(QWidget):
         l_lay = QVBoxLayout(left)
         bar = QHBoxLayout()
         self.inp_rep_search = QLineEdit()
+        attach_suggestions(self.inp_rep_search, "search_repair")
         self.inp_rep_search.setPlaceholderText("Tìm mã, khách, SĐT, máy")
         self.inp_rep_search.textChanged.connect(self._load_tickets)
         btn_new = QPushButton("Phiếu mới")
@@ -106,14 +112,21 @@ class RepairsWarrantyView(QWidget):
 
         self.inp_cust_name = QLineEdit()
         self.inp_cust_phone = QLineEdit()
+        install_phone_format(self.inp_cust_phone)
+        self.cust_completers = attach_customer_suggestions(self.inp_cust_name, self.inp_cust_phone)
         self.inp_device = QLineEdit()
+        attach_suggestions(self.inp_device, "device_model")
         self.inp_imei = QLineEdit()
         self.inp_passcode = QLineEdit()
         self.inp_accessories = QLineEdit("Chỉ thân máy")
+        attach_suggestions(self.inp_accessories, "accessories")
         self.inp_cond = QLineEdit()
+        attach_suggestions(self.inp_cond, "condition_in")
         self.inp_cond.setPlaceholderText("")
         self.inp_problem = QLineEdit()
+        attach_suggestions(self.inp_problem, "problem_desc")
         self.inp_diagnosis = QLineEdit()
+        attach_suggestions(self.inp_diagnosis, "diagnosis_note")
         self.inp_promised = QLineEdit(datetime.now().strftime("%Y-%m-%d 18:00"))
 
         self.spn_parts_cost = make_money_spinbox()
@@ -187,22 +200,31 @@ class RepairsWarrantyView(QWidget):
 
         s_row = QHBoxLayout()
         self.inp_w_query = QLineEdit()
+        attach_suggestions(self.inp_w_query, "search_warranty")
         self.inp_w_query.setProperty("keepEnter", True)
-        self.inp_w_query.setPlaceholderText("IMEI, SĐT hoặc mã hoá đơn")
+        self.inp_w_query.setPlaceholderText("Tên máy, IMEI, khách, SĐT hoặc mã hoá đơn")
         self.inp_w_query.textChanged.connect(self._run_warranty_lookup)
         btn_check = QPushButton("Tra cứu")
         btn_check.setProperty("variant", "primary")
         btn_check.clicked.connect(self._run_warranty_lookup)
         s_row.addWidget(self.inp_w_query, 1)
         s_row.addWidget(btn_check)
+        btn_add_device = QPushButton("Thêm thiết bị")
+        btn_add_device.clicked.connect(self._add_warranty_device)
+        s_row.addWidget(btn_add_device)
+        btn_remove = QPushButton("Xoá")
+        btn_remove.setProperty("variant", "danger")
+        btn_remove.clicked.connect(self._remove_warranty)
+        s_row.addWidget(btn_remove)
         lay.addLayout(s_row)
 
         self.tbl_warranty = QTableWidget(0, 7)
         self.tbl_warranty.setHorizontalHeaderLabels(
-            ["Mã Hoá đơn", "Ngày mua", "Khách hàng - SĐT", "Sản phẩm", "IMEI / Serial", "Hạn Bảo hành", "Tình trạng BH"]
+            ["Mã Hoá đơn", "Ngày bắt đầu", "Khách hàng - SĐT", "Sản phẩm", "IMEI / Serial", "Hạn Bảo hành", "Tình trạng BH"]
         )
         self.tbl_warranty.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self.tbl_warranty.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.tbl_warranty.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         lay.addWidget(self.tbl_warranty, 1)
         s_row.addWidget(ExportButton(self.tbl_warranty, "Tra cứu bảo hành"))
         return w
@@ -216,6 +238,7 @@ class RepairsWarrantyView(QWidget):
         if banks:
             self.cmb_bank.setCurrentIndex(1)
         self._load_tickets()
+        self._run_warranty_lookup()
 
     def _load_tickets(self) -> None:
         d1, d2 = self.date_filter.date_range()
@@ -229,7 +252,7 @@ class RepairsWarrantyView(QWidget):
         for i, r in enumerate(rows):
             self.tbl_tickets.setItem(i, 0, QTableWidgetItem(str(r["id"])))
             self.tbl_tickets.setItem(i, 1, QTableWidgetItem(r["ticket_code"]))
-            self.tbl_tickets.setItem(i, 2, QTableWidgetItem(f"{r['customer_name']} ({r['customer_phone']})"))
+            self.tbl_tickets.setItem(i, 2, QTableWidgetItem(f"{r['customer_name']} ({format_phone(r['customer_phone'])})"))
             self.tbl_tickets.setItem(i, 3, QTableWidgetItem(r["device_model"]))
             self.tbl_tickets.setItem(i, 4, QTableWidgetItem(format_vnd(r["total_charge"])))
             self.tbl_tickets.setItem(i, 5, QTableWidgetItem(REPAIR_STATUS_LABELS.get(r["status"], r["status"])))
@@ -349,6 +372,26 @@ class RepairsWarrantyView(QWidget):
         remain = max(0.0, float(tk["total_charge"]) - float(tk["paid_amount"]))
         QrPaymentDialog(bank, remain or float(tk["total_charge"]), f"TLM {tk['ticket_code']}", self).exec()
 
+    def _add_warranty_device(self) -> None:
+        if WarrantyDeviceDialog(self).exec():
+            self.inp_w_query.clear()
+            self._run_warranty_lookup()
+
+    def _remove_warranty(self) -> None:
+        row = self.tbl_warranty.currentRow()
+        if row < 0:
+            show_info(self, "Chọn thiết bị", "Hãy chọn thiết bị cần xoá khỏi danh sách bảo hành.")
+            return
+        name = self.tbl_warranty.item(row, 3).text()
+        if not ask_confirm(self, "Xoá bảo hành", f"Xoá '{name}' khỏi danh sách bảo hành?"):
+            return
+        try:
+            remove_warranty_record(*self.tbl_warranty.item(row, 0).data(Qt.ItemDataRole.UserRole))
+        except Exception as exc:
+            show_error(self, "Không thể xoá", str(exc))
+            return
+        self._run_warranty_lookup()
+
     def set_warranty_search(self, query: str) -> None:
         self.inp_w_query.setText(query)
         self._run_warranty_lookup()
@@ -358,9 +401,11 @@ class RepairsWarrantyView(QWidget):
         today = datetime.now().strftime("%Y-%m-%d")
         self.tbl_warranty.setRowCount(len(rows))
         for i, r in enumerate(rows):
-            self.tbl_warranty.setItem(i, 0, QTableWidgetItem(r["invoice_code"]))
+            first = QTableWidgetItem(r["invoice_code"])
+            first.setData(Qt.ItemDataRole.UserRole, (r["sales_item_id"], r["device_id"]))
+            self.tbl_warranty.setItem(i, 0, first)
             self.tbl_warranty.setItem(i, 1, QTableWidgetItem(r["invoice_date"]))
-            self.tbl_warranty.setItem(i, 2, QTableWidgetItem(f"{r['customer_name']} ({r['customer_phone']})"))
+            self.tbl_warranty.setItem(i, 2, QTableWidgetItem(f"{r['customer_name']} ({format_phone(r['customer_phone'])})"))
             self.tbl_warranty.setItem(i, 3, QTableWidgetItem(r["item_name"]))
             self.tbl_warranty.setItem(i, 4, QTableWidgetItem(r["imei_display"] or "—"))
             exp = r["warranty_expire_date"] or ""

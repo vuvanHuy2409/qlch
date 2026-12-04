@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from app.utils.text_format import clean_phone
 from app.services.product_service import sync_product_imei_stock
 from app.database.connection import get_connection, transaction
 from app.services.sales_service import create_sales_invoice
@@ -126,7 +127,7 @@ def save_project(payload: Dict[str, Any]) -> Dict[str, Any]:
                     project_name,
                     payload.get("customer_id"),
                     (payload.get("customer_name") or "").strip(),
-                    (payload.get("customer_phone") or "").strip(),
+                    clean_phone(payload.get("customer_phone")),
                     (payload.get("customer_address") or "").strip(),
                     (payload.get("status") or "DRAFT").strip(),
                     fin["material_cost_total"],
@@ -171,7 +172,7 @@ def save_project(payload: Dict[str, Any]) -> Dict[str, Any]:
                     project_name,
                     payload.get("customer_id"),
                     (payload.get("customer_name") or "").strip(),
-                    (payload.get("customer_phone") or "").strip(),
+                    clean_phone(payload.get("customer_phone")),
                     (payload.get("customer_address") or "").strip(),
                     (payload.get("status") or "DRAFT").strip(),
                     fin["material_cost_total"],
@@ -375,14 +376,20 @@ def convert_project_to_sales_invoice(
 
 
 def delete_project(project_id: int) -> None:
+    """Xoá hẳn báo giá. Chưa xuất hoá đơn thì xoá luôn phiếu thu cọc; đã xuất thì giữ vì tiền thuộc hoá đơn."""
     with transaction() as conn:
         proj = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
         if not proj:
             raise ValueError("Không tìm thấy báo giá.")
-        if proj["converted_invoice_id"]:
-            raise ValueError("Báo giá đã xuất hoá đơn nên không xoá được. Hãy huỷ hoá đơn trước.")
-        if float(proj["deposit_received"] or 0) > 0:
-            raise ValueError("Báo giá đã thu tiền cọc (đã ghi Sổ quỹ) nên không xoá được.")
+        if not proj["converted_invoice_id"]:
+            deposit = "reference_type = 'PROJECT' AND reference_id = ?"
+            for tx in conn.execute(f"SELECT * FROM cashbook_transactions WHERE {deposit}", (project_id,)).fetchall():
+                if tx["channel"] == "BANK" and tx["bank_account_id"]:
+                    conn.execute(
+                        "UPDATE bank_accounts SET current_balance = current_balance - ? WHERE id = ?",
+                        (tx["amount"], tx["bank_account_id"]),
+                    )
+            conn.execute(f"DELETE FROM cashbook_transactions WHERE {deposit}", (project_id,))
         held = conn.execute(
             "SELECT id, product_id FROM product_imeis WHERE project_id = ? AND status = 'RESERVED_PROJECT'", (project_id,)
         ).fetchall()

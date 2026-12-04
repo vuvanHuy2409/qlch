@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sqlite3
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -58,13 +59,29 @@ def get_os_user_config_dir() -> Path:
     return Path.home() / ".config" / "ThanhLuongMobile"
 
 
+def get_documents_storage() -> Path:
+    return Path.home() / "Documents" / "ThanhLuongMobile"
+
+
+def _inside_app_folder(data_dir: Path) -> bool:
+    """True khi dữ liệu nằm ở <thư mục phần mềm>/storage/data (cách lưu của bản cũ)."""
+    if data_dir.name != "data" or data_dir.parent.name != "storage":
+        return False
+    app_dir = data_dir.parent.parent
+    return app_dir == get_executable_dir() or any(
+        (app_dir / name).exists() for name in ("ThanhLuongMobile.exe", "ThanhLuongMobile.app")
+    )
+
+
 def get_default_storage_root() -> Path:
-    """Chọn thư mục lưu trữ mặc định thông minh (ưu tiên cạnh dự án/.exe nếu có quyền ghi)."""
+    """Bản đóng gói lưu ở Documents để thay thư mục phần mềm không mất dữ liệu; chạy mã nguồn thì lưu trong dự án."""
     exe_dir = get_executable_dir()
     candidate = exe_dir / "storage"
-    if _is_writable_dir(candidate):
+    # Còn dữ liệu cũ cạnh .exe thì dùng nó, PathManager sẽ chuyển sang Documents
+    has_old_data = (candidate / "data" / DB_FILENAME).exists()
+    if (has_old_data or not is_frozen()) and _is_writable_dir(candidate):
         return candidate
-    docs = Path.home() / "Documents" / "ThanhLuongMobile"
+    docs = get_documents_storage()
     docs.mkdir(parents=True, exist_ok=True)
     return docs
 
@@ -101,6 +118,46 @@ class StoragePathsConfig:
         self.uploads_path.mkdir(parents=True, exist_ok=True)
         self.export_path.mkdir(parents=True, exist_ok=True)
         self.backup_path.mkdir(parents=True, exist_ok=True)
+
+
+def move_data_out_of_app_folder(cfg: StoragePathsConfig) -> StoragePathsConfig:
+    """Chép dữ liệu từ thư mục phần mềm sang Documents (giữ nguyên bản cũ).
+
+    Không ghi đè nếu Documents đã có dữ liệu; chép lỗi thì tiếp tục dùng chỗ cũ.
+    """
+    if not is_frozen() or cfg.portable_mode or not _inside_app_folder(cfg.data_path):
+        return cfg
+    old_root, new_root = cfg.data_path.parent, get_documents_storage().resolve()
+    target = new_root / "data" / DB_FILENAME
+    if not cfg.db_file_path.exists() or target.exists():
+        return cfg
+
+    def relocate(folder: Path) -> str:
+        return str(new_root / folder.relative_to(old_root) if folder.is_relative_to(old_root) else folder)
+
+    try:
+        new_cfg = StoragePathsConfig(relocate(cfg.data_path), relocate(cfg.export_path), relocate(cfg.backup_path))
+        new_cfg.ensure_directories()
+        if cfg.uploads_path.exists():
+            shutil.copytree(cfg.uploads_path, new_cfg.uploads_path, dirs_exist_ok=True)
+        # Chép qua file tạm rồi đổi tên để không bao giờ để lại CSDL dở dang
+        partial = target.with_suffix(".tmp")
+        source, copy = sqlite3.connect(str(cfg.db_file_path)), sqlite3.connect(str(partial))
+        try:
+            source.backup(copy)
+        finally:
+            copy.close()
+            source.close()
+        partial.replace(target)
+    except Exception:
+        return cfg
+    try:
+        (old_root / "DA_CHUYEN_DU_LIEU.txt").write_text(
+            f"Dữ liệu đang dùng đã chuyển sang: {new_root}\nThư mục này chỉ còn là bản cũ.", encoding="utf-8"
+        )
+    except OSError:
+        pass
+    return new_cfg
 
 
 class PathManager:
@@ -162,8 +219,11 @@ class PathManager:
                     portable_mode=bool(raw.get("portable_mode", False)),
                 )
                 cfg.ensure_directories()
-                cls._instance = cfg
-                return cfg
+                moved = move_data_out_of_app_folder(cfg)
+                if moved is not cfg:
+                    cls.save(moved)
+                cls._instance = moved
+                return moved
             except Exception:
                 pass
 
@@ -175,6 +235,7 @@ class PathManager:
             portable_mode=False,
         )
         cfg.ensure_directories()
+        cfg = move_data_out_of_app_folder(cfg)
         cls.save(cfg)
         return cfg
 

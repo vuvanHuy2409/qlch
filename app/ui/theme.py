@@ -12,12 +12,14 @@ from typing import Optional
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPalette, QPixmap
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QAbstractSpinBox,
     QApplication,
     QDateTimeEdit,
     QDoubleSpinBox,
     QFrame,
     QGroupBox,
+    QHeaderView,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -26,6 +28,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from app.ui.widgets.number_inputs import MoneySpinBox
+from app.utils.error_log import describe_error, is_rule_violation, log_path, write_log
 
 APP_QSS = """
 QMainWindow, QDialog, QWidget#CentralRoot { background-color: #f4f6fb; color: #0f172a; }
@@ -83,10 +88,12 @@ QTableWidget {
     selection-background-color: #bfdbfe; selection-color: #0f172a;
 }
 QTableWidget QLineEdit { padding: 0 4px; border-radius: 0; }
+QLabel#RowNumberTitle { background-color: #eef4ff; color: #1e3a8a; font-weight: bold; font-size: 12px; }
 QHeaderView::section {
     background-color: #eef2ff; color: #1e3a8a; font-weight: bold; padding: 8px 6px;
     border: none; border-bottom: 2px solid #c7d2fe;
 }
+QHeaderView::section:vertical { padding: 0; font-weight: normal; color: #64748b; }
 
 QTabWidget::pane { border: 1px solid #e2e8f0; background: #ffffff; border-radius: 8px; top: -1px; }
 QTabBar::tab {
@@ -115,12 +122,29 @@ def _combo_arrow_qss() -> str:
     )
 
 
+def _show_row_numbers(table: QTableWidget) -> None:
+    """Cột số thứ tự bên trái; dùng tiêu đề dòng nên không làm lệch chỉ số cột dữ liệu."""
+    header = table.verticalHeader()
+    header.setVisible(True)
+    header.setFixedWidth(46)
+    header.setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
+    header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+    corner = table.findChild(QAbstractButton)
+    if corner is not None and corner.layout() is None:
+        label = QLabel("STT")
+        label.setObjectName("RowNumberTitle")
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        box = QVBoxLayout(corner)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.addWidget(label)
+
+
 def polish_widgets(root: QWidget) -> None:
     """Chỉnh đồng loạt: bảng sọc dòng, ô số bỏ nút tăng giảm, hiện đúng ký tự '&' trên nút/tab."""
     for table in root.findChildren(QTableWidget):
         table.setAlternatingRowColors(True)
-        table.verticalHeader().setVisible(False)
         table.verticalHeader().setDefaultSectionSize(36)
+        _show_row_numbers(table)
     for spin in root.findChildren(QAbstractSpinBox):
         if isinstance(spin, QDateTimeEdit):
             continue
@@ -162,12 +186,11 @@ def apply_light_theme(app: QApplication) -> None:
 
 
 def make_money_spinbox(max_val: float = 99_000_000_000.0, step: float = 50_000.0) -> QDoubleSpinBox:
-    sb = QDoubleSpinBox()
+    sb = MoneySpinBox()
     sb.setDecimals(0)
     sb.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
     sb.setRange(0.0, max_val)
     sb.setSingleStep(step)
-    sb.setGroupSeparatorShown(True)
     sb.setSuffix(" ₫")
     return sb
 
@@ -208,7 +231,31 @@ def show_info(parent: Optional[QWidget], title: str, message: str) -> None:
 
 
 def show_error(parent: Optional[QWidget], title: str, message: str) -> None:
-    QMessageBox.critical(parent, title, message)
+    """Gọi trong khối except: lỗi kỹ thuật được diễn giải và ghi log; thao tác bị chặn chỉ cảnh báo."""
+    exc = sys.exc_info()[1]
+    write_log(title, message, exc)
+    if is_rule_violation(exc):
+        QMessageBox.warning(parent, title, message)
+        return
+    QMessageBox.critical(
+        parent,
+        "Lỗi hệ thống",
+        f"{title}\n\n{describe_error(exc)}\n\nChi tiết: {type(exc).__name__}: {message}\nĐã ghi vào: {log_path()}",
+    )
+
+
+def report_uncaught(exc_type, exc, tb) -> None:
+    """Lỗi chưa được bắt ở bất kỳ đâu: vẫn ghi log và báo cho người dùng."""
+    sys.__excepthook__(exc_type, exc, tb)
+    if not issubclass(exc_type, Exception):
+        return
+    write_log("Lỗi chưa được xử lý", str(exc), exc)
+    if QApplication.instance():
+        QMessageBox.critical(
+            None,
+            "Lỗi hệ thống",
+            f"{describe_error(exc)}\n\nChi tiết: {exc_type.__name__}: {exc}\nĐã ghi vào: {log_path()}",
+        )
 
 
 def ask_confirm(parent: Optional[QWidget], title: str, question: str) -> bool:
