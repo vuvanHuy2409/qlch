@@ -5,11 +5,13 @@ Hỗ trợ: Xem trước trực tiếp (Live Preview), In máy in nhiệt/văn p
 
 from __future__ import annotations
 
+from datetime import datetime
 from functools import lru_cache
+import html
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QMarginsF, QRectF, QSizeF, Qt
+from PySide6.QtCore import QMarginsF, QRectF, QSizeF, QTimer, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -23,7 +25,7 @@ from PySide6.QtGui import (
     QPixmap,
     QTextDocument,
 )
-from PySide6.QtPrintSupport import QPrintDialog, QPrinter
+from PySide6.QtPrintSupport import QPrintDialog, QPrintPreviewDialog, QPrintPreviewWidget, QPrinter
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -35,6 +37,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.services.printer_service import THERMAL_PAPERS, probe_printer
+from app.utils.text_format import format_phone
 from app.utils.vietqr import generate_vietqr_png_bytes
 from app.utils.vn_money import format_vnd, number_to_vietnamese_words
 
@@ -393,11 +397,6 @@ def print_tall_receipt_direct(
     doc_title: str = "HOÁ ĐƠN BÁN HÀNG",
 ) -> bool:
     """In trực tiếp Hoá đơn khổ nhỏ dài (K80 / K58) ra máy in hoặc xuất ra file PDF đúng tỷ lệ cuộn giấy."""
-    width_mm = 58.0 if paper_size == "K58" else 80.0
-    logical_w = 265.0 if paper_size == "K58" else 340.0
-    logical_h = _draw_or_measure_tall_receipt(None, logical_w, invoice, items, shop, bank, doc_title=doc_title)
-    height_mm = max(120.0, (logical_h / logical_w) * width_mm + 6.0)
-
     printer = QPrinter(QPrinter.PrinterMode.HighResolution)
     default_printer = str(shop.get("default_printer_name") or "").strip()
 
@@ -412,7 +411,14 @@ def print_tall_receipt_direct(
         dlg.setWindowTitle("Chọn Máy in Hoá đơn - Thành Lương Mobile")
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return False
+        detected = probe_printer(printer.printerName())
+        if detected and detected["paper"] in THERMAL_PAPERS:
+            paper_size = detected["paper"]
 
+    width_mm = 58.0 if paper_size == "K58" else 80.0
+    logical_w = 265.0 if paper_size == "K58" else 340.0
+    logical_h = _draw_or_measure_tall_receipt(None, logical_w, invoice, items, shop, bank, doc_title=doc_title)
+    height_mm = max(120.0, (logical_h / logical_w) * width_mm + 6.0)
     printer.setPageSize(QPageSize(QSizeF(width_mm, height_mm), QPageSize.Unit.Millimeter))
     printer.setPageMargins(QMarginsF(1.5, 1.5, 1.5, 1.5), QPageLayout.Unit.Millimeter)
 
@@ -435,6 +441,7 @@ class LiveReceiptPreviewWidget(QScrollArea):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setStyleSheet(
             """
             QScrollArea {
@@ -468,9 +475,25 @@ class LiveReceiptPreviewWidget(QScrollArea):
     ) -> None:
         img = render_receipt_qimage(invoice, items, shop, bank, paper_size=paper_size, scale=2.0, doc_title=doc_title)
         self._last_img = img
-        pix = QPixmap.fromImage(img)
+        self._fit_paper()
+
+    def _fit_paper(self) -> None:
+        """Thu tờ bill vừa bề ngang khung, không để bị cắt trên màn hình nhỏ."""
+        if self._last_img is None:
+            return
+        pix = QPixmap.fromImage(self._last_img)
+        width = pix.deviceIndependentSize().width()
+        room = max(200, self.width() - 52)
+        if width > room:
+            ratio = pix.devicePixelRatio()
+            pix = pix.scaledToWidth(int(room * ratio), Qt.TransformationMode.SmoothTransformation)
+            pix.setDevicePixelRatio(ratio)
         self.lbl_paper.setPixmap(pix)
         self.lbl_paper.setFixedSize(pix.deviceIndependentSize().toSize())
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        self._fit_paper()
 
     def copy_to_clipboard(self) -> bool:
         if self._last_img is None:
@@ -510,15 +533,15 @@ class TallReceiptDialog(QDialog):
         lay.setSpacing(10)
 
         btn_bar = QHBoxLayout()
-        btn_print = QPushButton("🖨️ In Máy In Ngay")
+        btn_print = QPushButton("In")
         btn_print.setProperty("variant", "primary")
         btn_print.clicked.connect(self._do_print)
 
-        btn_copy = QPushButton("📋 Copy Ảnh (Dán Zalo)")
+        btn_copy = QPushButton("Copy ảnh")
         btn_copy.setProperty("variant", "success")
         btn_copy.clicked.connect(self._do_copy)
 
-        btn_pdf = QPushButton("📄 Lưu PDF")
+        btn_pdf = QPushButton("Lưu PDF")
         btn_pdf.clicked.connect(self._do_pdf)
 
         btn_close = QPushButton("Đóng")
@@ -530,7 +553,7 @@ class TallReceiptDialog(QDialog):
         btn_bar.addWidget(btn_close)
         lay.addLayout(btn_bar)
 
-        self.lbl_notice = QLabel("Khổ hoá đơn nhỏ dài chuẩn K80 (80mm) • Kéo cuộn để xem toàn bộ bill & mã QR")
+        self.lbl_notice = QLabel("")
         self.lbl_notice.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_notice.setStyleSheet("color:#475569; font-size:11px;")
         lay.addWidget(self.lbl_notice)
@@ -552,7 +575,7 @@ class TallReceiptDialog(QDialog):
 
     def _do_copy(self) -> None:
         if self.preview.copy_to_clipboard():
-            self.lbl_notice.setText("✅ Đã copy ảnh Hoá đơn sắc nét vào bộ nhớ tạm! Bạn có thể bấm Ctrl+V / Cmd+V dán gửi Zalo ngay.")
+            self.lbl_notice.setText("Đã copy ảnh hoá đơn")
             self.lbl_notice.setStyleSheet("color:#16a34a; font-weight:bold; font-size:12px;")
 
     def _do_pdf(self) -> None:
@@ -569,7 +592,7 @@ class TallReceiptDialog(QDialog):
                 pdf_output_path=Path(fp),
                 doc_title=self.doc_title,
             )
-            self.lbl_notice.setText(f"✅ Đã lưu PDF tại: {fp}")
+            self.lbl_notice.setText(f"Đã lưu PDF tại: {fp}")
 
 
 # ==================== GIỮ TƯƠNG THÍCH HÀM GỌI TỪ CÁC MÀN HÌNH KHÁC ====================
@@ -618,57 +641,183 @@ def export_html_to_pdf(html_content: str, output_pdf_path: Path, paper_size: str
     return output_pdf_path
 
 
-def render_purchase_invoice_html(invoice: Dict[str, Any], items: List[Dict[str, Any]], shop: Dict[str, Any]) -> str:
-    rows = "".join(
-        f"<tr><td>{i}</td><td>{it.get('product_name')}</td><td>{it.get('quantity'):g}</td><td>{format_vnd(it.get('unit_cost'))}</td><td>{format_vnd(it.get('line_total'))}</td></tr>"
-        for i, it in enumerate(items, 1)
+def _esc(value: Any) -> str:
+    return html.escape(str(value or ""))
+
+
+def _info_rows(pairs: List[Tuple[str, Any]]) -> str:
+    return "".join(
+        f"<tr><td width='28%'>{label}:</td><td><b>{_esc(value)}</b></td></tr>" for label, value in pairs if value
     )
+
+
+def _shop_header(shop: Dict[str, Any]) -> str:
+    phones = [format_phone(shop.get(k)) for k in ("phone_primary", "phone_secondary") if shop.get(k)]
+    name = str(shop.get("shop_name") or "Thành Lương Mobile").upper()
+    lines = [f"<div style='font-size:18pt;'><b>{_esc(name)}</b></div>"]
+    if shop.get("address"):
+        lines.append(f"<div>Địa chỉ: {_esc(shop['address'])}</div>")
+    if phones:
+        lines.append(f"<div>Điện thoại: {_esc(' - '.join(phones))}</div>")
+    return "".join(lines)
+
+
+def _display_date(value: Any) -> str:
+    raw = str(value or "")
+    try:
+        return datetime.strptime(raw[:16], "%Y-%m-%d %H:%M").strftime("%d/%m/%Y %H:%M")
+    except ValueError:
+        return raw
+
+
+def render_purchase_invoice_html(invoice: Dict[str, Any], items: List[Dict[str, Any]], shop: Dict[str, Any]) -> str:
+    trade_in = invoice.get("import_type") == "TRADE_IN"
+    if trade_in:
+        title = "PHIẾU THU MUA MÁY CŨ"
+        partner = [
+            ("Người bán", invoice.get("seller_name")),
+            ("Số điện thoại", format_phone(invoice.get("seller_phone"))),
+            ("Số CCCD", invoice.get("seller_id_card")),
+        ]
+        signer = "Người bán"
+    else:
+        title = "PHIẾU NHẬP KHO"
+        partner = [
+            ("Nhà cung cấp", invoice.get("supplier_name") or "Chưa chọn nhà cung cấp"),
+            ("Địa chỉ", invoice.get("supplier_address")),
+            ("Người giao hàng", invoice.get("seller_name")),
+            ("Số điện thoại", format_phone(invoice.get("seller_phone") or invoice.get("supplier_phone"))),
+        ]
+        signer = "Người giao hàng"
+    if invoice.get("notes"):
+        partner.append(("Ghi chú", invoice.get("notes")))
+
+    rows = []
+    for i, it in enumerate(items, 1):
+        imeis = it.get("imeis_display")
+        imei_line = f"<br><span style='font-size:10pt;'>IMEI: {_esc(imeis)}</span>" if imeis else ""
+        rows.append(
+            f"<tr><td align='center'>{i}</td><td>{_esc(it.get('product_name'))}{imei_line}</td>"
+            f"<td align='center'>{_esc(it.get('unit'))}</td><td align='center'>{float(it.get('quantity') or 0):g}</td>"
+            f"<td align='right'>{format_vnd(it.get('unit_cost'), '')}</td>"
+            f"<td align='right'>{format_vnd(it.get('line_total'), '')}</td></tr>"
+        )
+
+    totals = [("Cộng tiền hàng", invoice.get("subtotal"))]
+    if float(invoice.get("shipping_fee") or 0) > 0:
+        totals.append(("Phí vận chuyển", invoice.get("shipping_fee")))
+    if float(invoice.get("discount_amount") or 0) > 0:
+        totals.append(("Chiết khấu", -float(invoice.get("discount_amount"))))
+    totals += [
+        ("TỔNG CỘNG", invoice.get("total_amount")),
+        ("Đã thanh toán", invoice.get("paid_total")),
+        ("Còn nợ", invoice.get("debt_amount")),
+    ]
+    total_rows = "".join(
+        f"<tr><td align='right' width='70%'>{label}:</td><td align='right'><b>{format_vnd(value)}</b></td></tr>"
+        for label, value in totals
+    )
+    cancelled = (
+        "<div align='center' style='color:#dc2626; font-size:15pt;'><b>*** PHIẾU ĐÃ HUỶ ***</b></div>"
+        if invoice.get("status") == "CANCELLED"
+        else ""
+    )
+
     return f"""
-    <html><body style="font-family:Arial; font-size:12px;">
-        <h2>{shop.get('shop_name', 'Thành Lương Mobile')} — PHIẾU NHẬP KHO ({invoice.get('invoice_code')})</h2>
-        <p>Đối tác: <b>{invoice.get('seller_name', '')}</b> | SĐT: {invoice.get('seller_phone', '')} | Ngày: {invoice.get('invoice_date', '')}</p>
-        <table border="1" cellspacing="0" cellpadding="5" width="100%">
-            <tr><th>STT</th><th>Sản phẩm</th><th>SL</th><th>Giá nhập</th><th>Thành tiền</th></tr>
-            {rows}
+    <html><body style="font-family:Arial; color:#000000;">
+        {_shop_header(shop)}
+        <hr>
+        <div align="center" style="font-size:20pt;"><b>{title}</b></div>
+        <div align="center">Số: <b>{_esc(invoice.get('invoice_code'))}</b> &nbsp;&nbsp; Ngày: {_esc(_display_date(invoice.get('invoice_date')))}</div>
+        {cancelled}
+        <br>
+        <table width="100%" cellspacing="0" cellpadding="3">{_info_rows(partner)}</table>
+        <br>
+        <table border="1" cellspacing="0" cellpadding="5" width="100%" style="border-color:#000000;">
+            <tr style="background-color:#e5e7eb;">
+                <th width="8%">STT</th><th width="36%">Tên hàng hoá</th><th width="10%">ĐVT</th>
+                <th width="8%">SL</th><th width="18%">Đơn giá</th><th width="20%">Thành tiền</th>
+            </tr>
+            {''.join(rows)}
         </table>
-        <h3>Tổng tiền nhập: {format_vnd(invoice.get('total_amount'))}</h3>
+        <br>
+        <table width="100%" cellspacing="0" cellpadding="3">{total_rows}</table>
+        <p><i>Bằng chữ: {_esc(number_to_vietnamese_words(invoice.get('total_amount')))}.</i></p>
+        <br>
+        <table width="100%"><tr>
+            <td align="center" width="33%"><b>{signer}</b><br><i>(Ký, họ tên)</i></td>
+            <td align="center" width="34%"><b>Người lập phiếu</b><br><i>(Ký, họ tên)</i></td>
+            <td align="center" width="33%"><b>Chủ cửa hàng</b><br><i>(Ký, họ tên)</i></td>
+        </tr></table>
     </body></html>
     """
 
 
 def render_repair_ticket_html(ticket: Dict[str, Any], shop: Dict[str, Any], bank: Optional[Dict[str, Any]] = None) -> str:
+    info = [
+        ("Khách hàng", ticket.get("customer_name")),
+        ("Số điện thoại", format_phone(ticket.get("customer_phone"))),
+        ("Thiết bị", ticket.get("device_model")),
+        ("IMEI / Serial", ticket.get("imei_serial")),
+        ("Phụ kiện kèm theo", ticket.get("accessories")),
+        ("Tình trạng lúc nhận", ticket.get("condition_in")),
+        ("Mô tả lỗi", ticket.get("problem_desc")),
+        ("Ngày nhận", _display_date(ticket.get("received_date"))),
+        ("Hẹn trả", _display_date(ticket.get("promised_date"))),
+        ("Tổng chi phí", format_vnd(ticket.get("total_charge"))),
+        ("Đã thanh toán", format_vnd(ticket.get("paid_amount"))),
+    ]
     return f"""
-    <html><body style="font-family:Arial; font-size:12px;">
-        <h2>{shop.get('shop_name', 'Thành Lương Mobile')}</h2>
-        <h3>PHIẾU SỬA CHỮA & BẢO HÀNH: {ticket.get('ticket_code')}</h3>
-        <p>Khách hàng: <b>{ticket.get('customer_name')}</b> - {ticket.get('customer_phone')}</p>
-        <p>Thiết bị: <b>{ticket.get('device_model')}</b> | IMEI: {ticket.get('imei_serial')}</p>
-        <p>Mô tả lỗi: {ticket.get('problem_desc')}</p>
-        <h3>Tổng chi phí: {format_vnd(ticket.get('total_charge'))}</h3>
+    <html><body style="font-family:Arial; color:#000000;">
+        {_shop_header(shop)}
+        <hr>
+        <div align="center" style="font-size:18pt;"><b>PHIẾU SỬA CHỮA & BẢO HÀNH</b></div>
+        <div align="center">Số: <b>{_esc(ticket.get('ticket_code'))}</b></div>
+        <br>
+        <table width="100%" cellspacing="0" cellpadding="4">{_info_rows(info)}</table>
+        <br>
+        <table width="100%"><tr>
+            <td align="center" width="50%"><b>Khách hàng</b><br><i>(Ký, họ tên)</i></td>
+            <td align="center" width="50%"><b>Cửa hàng</b><br><i>(Ký, họ tên)</i></td>
+        </tr></table>
     </body></html>
     """
+
+
+def _new_printer(paper_size: str, printer_name: str = "") -> QPrinter:
+    printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+    # Phiếu A4/A5 không đẩy sang máy in bill cuộn; khi đó dùng máy in mặc định của hệ điều hành
+    info = probe_printer(printer_name) if printer_name else None
+    if info and info["paper"] not in THERMAL_PAPERS:
+        printer.setPrinterName(printer_name)
+    size_id = QPageSize.PageSizeId.A5 if paper_size == "A5" else QPageSize.PageSizeId.A4
+    printer.setPageSize(QPageSize(size_id))
+    printer.setPageMargins(QMarginsF(8, 8, 8, 8), QPageLayout.Unit.Millimeter)
+    return printer
 
 
 def open_print_preview_dialog(
     parent_widget: Any,
     html_content: str,
-    paper_size: str = "A5",
+    paper_size: str = "A4",
     default_printer_name: str = "",
     window_title: str = "Xem trước bản in",
 ) -> None:
-    from PySide6.QtPrintSupport import QPrintPreviewDialog
-
-    printer = QPrinter(QPrinter.PrinterMode.HighResolution)
-    if default_printer_name:
-        printer.setPrinterName(default_printer_name)
+    printer = _new_printer(paper_size, default_printer_name)
     dlg = QPrintPreviewDialog(printer, parent_widget)
     dlg.setWindowTitle(window_title)
-    dlg.resize(860, 680)
+    screen = QGuiApplication.primaryScreen().availableGeometry()
+    dlg.resize(min(1000, screen.width() - 40), min(900, screen.height() - 40))
     dlg.paintRequested.connect(lambda p: _print_doc(html_content, p))
+    # Phóng vừa chiều ngang để chữ to, dễ đọc ngay khi mở
+    preview = dlg.findChild(QPrintPreviewWidget)
+    if preview is not None:
+        QTimer.singleShot(0, preview, preview.fitToWidth)
     dlg.exec()
 
 
 def _print_doc(html_content: str, printer: QPrinter) -> None:
     doc = QTextDocument()
+    doc.setDefaultFont(QFont("Arial", 13))
     doc.setHtml(html_content)
     doc.print_(printer)

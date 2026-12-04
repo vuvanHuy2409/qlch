@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import io
+import re
+import unicodedata
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import openpyxl
 from openpyxl.drawing.image import Image as XLImage
@@ -13,6 +15,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from app.config import PathManager
+from app.utils.text_format import format_phone
 from app.utils.vietqr import generate_vietqr_png_bytes
 from app.utils.vn_money import number_to_vietnamese_words
 
@@ -197,7 +200,11 @@ def export_purchase_invoice_excel(
     ws["D1"] = "HOÁ ĐƠN NHẬP HÀNG / THU MUA"
     ws["D1"].font = Font(size=13, bold=True)
     ws["D2"] = f"Mã phiếu: {code} | Ngày: {invoice.get('invoice_date', '')}"
-    ws["A4"] = f"Đối tác / Người bán: {invoice.get('seller_name') or '—'} | SĐT: {invoice.get('seller_phone') or '—'} | CCCD: {invoice.get('seller_id_card') or '—'}"
+    if invoice.get("import_type") == "TRADE_IN":
+        ws["A4"] = f"Người bán: {invoice.get('seller_name') or '—'} | SĐT: {format_phone(invoice.get('seller_phone')) or '—'} | CCCD: {invoice.get('seller_id_card') or '—'}"
+    else:
+        ws["A4"] = f"Nhà cung cấp: {invoice.get('supplier_name') or '—'}"
+        ws["A5"] = f"Người giao hàng: {invoice.get('seller_name') or '—'} | SĐT: {format_phone(invoice.get('seller_phone')) or '—'}"
 
     headers = ["STT", "Mã SP", "Tên sản phẩm / Linh kiện", "ĐVT", "SL", "Đơn giá đầu vào", "Phí VC phân bổ/ĐV", "Thành tiền nhập", "Danh sách IMEI"]
     for idx, h in enumerate(headers, 1):
@@ -236,6 +243,7 @@ def export_purchase_invoice_excel(
     ws.cell(row=sr + 4, column=8, value=float(invoice.get("debt_amount", 0))).number_format = VND_FORMAT
 
     _auto_fit_columns(ws)
+    ws.column_dimensions["A"].width = 8  # dòng tiêu đề dài không được kéo giãn cột STT
     wb.save(str(target))
     return target
 
@@ -385,30 +393,51 @@ def export_products_excel(products: List[Dict[str, Any]], output_path: Optional[
     return target
 
 
+def _cell_number(value: Any, row_no: int, default: float = 0.0) -> float:
+    """Đọc ô số, chấp nhận cả dạng chữ '1.200.000 ₫'. Ô trống dùng mặc định, số 0 giữ nguyên."""
+    if value is None or str(value).strip() == "":
+        return default
+    if isinstance(value, (int, float)):
+        number = float(value)
+    else:
+        text = str(value).replace("₫", "").replace("đ", "").replace(" ", "").replace(".", "").replace(",", "")
+        if not text.lstrip("-").isdigit():
+            raise ValueError(f"Dòng {row_no}: giá trị '{value}' không phải là số hợp lệ.")
+        number = float(text)
+    if number < 0:
+        raise ValueError(f"Dòng {row_no}: không được nhập số âm ({value}).")
+    return number
+
+
 def import_products_excel(file_path: Path) -> List[Dict[str, Any]]:
     """Đọc danh sách sản phẩm từ file Excel mẫu để thêm/cập nhật nhanh hàng loạt."""
     wb = openpyxl.load_workbook(str(file_path), data_only=True)
     ws = wb.active
     rows: List[Dict[str, Any]] = []
-    for row in ws.iter_rows(min_row=2, values_only=True):
-        if not row or not (row[2] or row[0]):
+    for row_no, raw in enumerate(ws.iter_rows(min_row=2, values_only=True), 2):
+        row = tuple(raw) + (None,) * max(0, 14 - len(raw))
+        if not (row[2] or row[0]):
             continue
+
+        def text(i: int) -> str:
+            return str(row[i] if row[i] is not None else "").strip()
+
         rows.append(
             {
-                "sku": str(row[0] or "").strip(),
-                "barcode": str(row[1] or "").strip(),
-                "name": str(row[2] or "").strip(),
-                "category_name": str(row[3] or "").strip() if len(row) > 3 else "",
-                "brand": str(row[4] or "").strip() if len(row) > 4 else "",
-                "unit": str(row[5] or "Chiếc").strip() if len(row) > 5 else "Chiếc",
-                "tracking_type": str(row[6] or "QUANTITY").strip().upper() if len(row) > 6 else "QUANTITY",
-                "cost_price": float(row[7] or 0) if len(row) > 7 else 0.0,
-                "retail_price": float(row[8] or 0) if len(row) > 8 else 0.0,
-                "wholesale_price": float(row[9] or 0) if len(row) > 9 else 0.0,
-                "default_design_fee": float(row[10] or 0) if len(row) > 10 else 0.0,
-                "stock_qty": float(row[11] or 0) if len(row) > 11 else 0.0,
-                "warranty_months": int(row[12] or 6) if len(row) > 12 else 6,
-                "specifications": str(row[13] or "").strip() if len(row) > 13 else "",
+                "sku": text(0),
+                "barcode": text(1),
+                "name": text(2),
+                "category_name": text(3),
+                "brand": text(4),
+                "unit": text(5) or "Chiếc",
+                "tracking_type": (text(6) or "QUANTITY").upper(),
+                "cost_price": _cell_number(row[7], row_no),
+                "retail_price": _cell_number(row[8], row_no),
+                "wholesale_price": _cell_number(row[9], row_no),
+                "default_design_fee": _cell_number(row[10], row_no),
+                "stock_qty": _cell_number(row[11], row_no),
+                "warranty_months": int(_cell_number(row[12], row_no, 6)),
+                "specifications": text(13),
             }
         )
     return rows
@@ -495,3 +524,69 @@ def export_business_report_excel(
 
     wb.save(str(target))
     return target
+
+
+_MONEY_TEXT = re.compile(r"^-?\d{1,3}(\.\d{3})*\s*₫$")
+_COUNT_TEXT = re.compile(r"^(0|[1-9]\d{0,5})$")
+
+
+def _typed_cell(cell: Any, value: Any) -> None:
+    """Ghi số tiền/số lượng thành số thật; mã, SĐT, IMEI giữ nguyên dạng chữ."""
+    if isinstance(value, (int, float)):
+        cell.value = value
+        return
+    text = str(value or "").strip()
+    if _MONEY_TEXT.match(text):
+        cell.value = int(re.sub(r"[^\d-]", "", text))
+        cell.number_format = VND_FORMAT
+    elif _COUNT_TEXT.match(text):
+        cell.value = int(text)
+    else:
+        cell.value = text
+        cell.data_type = "s"  # không để nội dung bắt đầu bằng "=" thành công thức
+
+
+def export_table_excel(
+    title: str,
+    sheets: List[Tuple[str, List[str], List[List[Any]]]],
+    shop_name: str,
+    note: str = "",
+    output_path: Optional[Path] = None,
+) -> Path:
+    """Xuất một hoặc nhiều bảng danh sách ra Excel. sheets = [(tên sheet, tiêu đề cột, dòng)]."""
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    for sheet_name, headers, rows in sheets:
+        ws = wb.create_sheet(sheet_name[:31])
+        for col, header in enumerate(headers, start=1):
+            cell = ws.cell(row=4, column=col, value=header)
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = HEADER_FILL
+            cell.border = CELL_BORDER
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        for row_no, row in enumerate(rows, start=5):
+            for col, value in enumerate(row, start=1):
+                cell = ws.cell(row=row_no, column=col)
+                _typed_cell(cell, value)
+                cell.border = CELL_BORDER
+                cell.alignment = Alignment(vertical="top", wrap_text=True)
+        _auto_fit_columns(ws)
+        # Tiêu đề ghi sau khi canh cột để không làm cột đầu bị kéo rộng
+        ws["A1"] = f"{shop_name.upper()} - {title.upper()}"
+        ws["A1"].font = Font(bold=True, size=14, color="1E3A8A")
+        ws["A2"] = f"Xuất lúc {datetime.now():%d/%m/%Y %H:%M} | {len(rows)} dòng" + (f" | {note}" if note else "")
+        ws.freeze_panes = "A5"
+        if headers:
+            ws.auto_filter.ref = f"A4:{get_column_letter(len(headers))}{4 + len(rows)}"
+        ws.page_setup.orientation = "landscape"
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 0
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.print_title_rows = "4:4"
+
+    if output_path is None:
+        ascii_title = unicodedata.normalize("NFD", title.replace("đ", "d").replace("Đ", "D"))
+        slug = re.sub(r"[^A-Za-z0-9]+", "_", ascii_title.encode("ascii", "ignore").decode()).strip("_")
+        output_path = _default_export_file(f"{slug}_{datetime.now():%Y%m%d_%H%M%S}.xlsx")
+    wb.save(output_path)
+    return output_path

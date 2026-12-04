@@ -17,6 +17,8 @@ def create_cashbook_voucher(data: Dict[str, Any]) -> int:
         raise ValueError("Số tiền giao dịch phải lớn hơn 0.")
 
     bank_id = data.get("bank_account_id") if channel == "BANK" else None
+    if channel == "BANK" and not bank_id:
+        raise ValueError("Vui lòng chọn Tài khoản Ngân hàng.")
     category = (data.get("category") or ("OTHER_INCOME" if tx_type == "INCOME" else "OPERATING_EXPENSE")).strip()
     prefix = "PT" if tx_type == "INCOME" else "PC"
     tx_date = (data.get("tx_date") or datetime.now().strftime("%Y-%m-%d %H:%M")).strip()
@@ -58,6 +60,7 @@ def list_cashbook_transactions(
     date_to: str = "",
     channel: str = "",
     tx_type: str = "",
+    search: str = "",
 ) -> List[Dict[str, Any]]:
     conds: List[str] = []
     params: List[Any] = []
@@ -73,6 +76,10 @@ def list_cashbook_transactions(
     if tx_type:
         conds.append("c.tx_type = ?")
         params.append(tx_type)
+    if search.strip():
+        kw = f"%{search.strip()}%"
+        conds.append("(c.tx_code LIKE ? OR c.description LIKE ? OR c.counterparty_name LIKE ? OR c.reference_code LIKE ?)")
+        params.extend([kw, kw, kw, kw])
     where_sql = ("WHERE " + " AND ".join(conds)) if conds else ""
     sql = f"""
         SELECT c.*, COALESCE(b.bank_code || ' - ' || b.account_number, 'Tiền mặt') AS account_label
@@ -203,7 +210,7 @@ def get_dashboard_overview() -> Dict[str, Any]:
                 """
                 SELECT sku, name, stock_qty, min_stock_qty, unit
                 FROM products
-                WHERE is_active = 1 AND tracking_type != 'SERVICE' AND stock_qty <= min_stock_qty
+                WHERE is_active = 1 AND tracking_type != 'SERVICE' AND min_stock_qty > 0 AND stock_qty <= min_stock_qty
                 ORDER BY stock_qty ASC LIMIT 12
                 """
             ).fetchall()
@@ -264,3 +271,20 @@ def get_dashboard_overview() -> Dict[str, Any]:
         "pending_repairs": pending_repairs,
         "daily_series": daily_series,
     }
+
+
+MANUAL_VOUCHER_CATEGORIES = ("OPERATING_EXPENSE", "OTHER_INCOME")
+
+
+def delete_cashbook_voucher(tx_id: int) -> None:
+    """Chỉ xoá phiếu thu/chi lập tay; chứng từ sinh từ bán, nhập, công nợ phải huỷ ở nơi phát sinh."""
+    with transaction() as conn:
+        tx = conn.execute("SELECT * FROM cashbook_transactions WHERE id = ?", (tx_id,)).fetchone()
+        if not tx:
+            raise ValueError("Không tìm thấy phiếu.")
+        if tx["reference_type"] or tx["category"] not in MANUAL_VOUCHER_CATEGORIES:
+            raise ValueError("Phiếu này sinh tự động từ nghiệp vụ khác (bán, nhập, công nợ, sửa chữa, cọc) nên không xoá tại Sổ quỹ.")
+        if tx["channel"] == "BANK" and tx["bank_account_id"]:
+            delta = -tx["amount"] if tx["tx_type"] == "INCOME" else tx["amount"]
+            conn.execute("UPDATE bank_accounts SET current_balance = current_balance + ? WHERE id = ?", (delta, tx["bank_account_id"]))
+        conn.execute("DELETE FROM cashbook_transactions WHERE id = ?", (tx_id,))

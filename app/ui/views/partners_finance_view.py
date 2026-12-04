@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -25,16 +26,19 @@ from PySide6.QtWidgets import (
 
 from app.services.finance_service import (
     create_cashbook_voucher,
+    delete_cashbook_voucher,
     get_fund_balances,
     list_cashbook_transactions,
 )
 from app.services.partner_service import (
     collect_customer_debt,
+    delete_customer,
+    delete_supplier,
+    get_customer,
+    get_supplier,
     list_customers,
     list_suppliers,
     pay_supplier_debt,
-    save_customer,
-    save_supplier,
 )
 from app.services.settings_service import (
     delete_bank_account,
@@ -42,9 +46,13 @@ from app.services.settings_service import (
     list_bank_accounts,
     save_bank_account,
 )
+from app.ui.dialogs.partner_dialogs import CustomerDialog, SupplierDialog
 from app.ui.dialogs.qr_preview_dialog import QrPaymentDialog
 from app.ui.theme import ask_confirm, make_money_spinbox, show_error, show_info
-from app.utils.constants import VIETNAM_BANKS
+from app.ui.widgets.date_filter import DateFilter
+from app.ui.widgets.export_button import ExportButton
+from app.utils.constants import CUSTOMER_GROUP_LABELS, VIETNAM_BANKS
+from app.utils.text_format import format_phone
 from app.utils.vn_money import format_vnd
 
 
@@ -59,10 +67,10 @@ class PartnersFinanceView(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 12, 12, 12)
         tabs = QTabWidget()
-        tabs.addTab(self._build_bank_tab(), "Tài khoản Ngân hàng (In Hoá đơn & VietQR)")
-        tabs.addTab(self._build_cashbook_tab(), "Sổ Quỹ Tiền mặt - Ngân hàng & Thu Chi")
-        tabs.addTab(self._build_customers_tab(), "Khách hàng & Công nợ Phải thu")
-        tabs.addTab(self._build_suppliers_tab(), "Nhà cung cấp & Công nợ Phải trả")
+        tabs.addTab(self._build_bank_tab(), "Ngân hàng")
+        tabs.addTab(self._build_cashbook_tab(), "Sổ quỹ")
+        tabs.addTab(self._build_customers_tab(), "Khách hàng")
+        tabs.addTab(self._build_suppliers_tab(), "Nhà cung cấp")
         root.addWidget(tabs)
 
     # ==================== TAB 1: TÀI KHOẢN NGÂN HÀNG ====================
@@ -70,7 +78,7 @@ class PartnersFinanceView(QWidget):
         w = QWidget()
         lay = QHBoxLayout(w)
 
-        grp = QGroupBox("Thêm / Cập nhật Tài khoản Ngân hàng nhận tiền")
+        grp = QGroupBox("Tài khoản")
         grp.setMaximumWidth(410)
         form = QFormLayout(grp)
 
@@ -79,20 +87,20 @@ class PartnersFinanceView(QWidget):
             self.cmb_vn_bank.addItem(f"{b['code']} ({b['bin']}) - {b['name']}", b)
 
         self.inp_acc_num = QLineEdit()
-        self.inp_acc_num.setPlaceholderText("Nhập chính xác Số tài khoản ngân hàng...")
+        self.inp_acc_num.setPlaceholderText("")
         self.inp_acc_holder = QLineEdit()
-        self.inp_acc_holder.setPlaceholderText("VD: NGUYEN THANH LUONG")
+        self.inp_acc_holder.setPlaceholderText("")
         self.inp_branch = QLineEdit()
         self.spn_open_bal = make_money_spinbox()
-        self.chk_default_bank = QCheckBox("Đặt làm Tài khoản mặc định khi in Hoá đơn & QR")
+        self.chk_default_bank = QCheckBox("Mặc định")
         self.chk_default_bank.setChecked(True)
         self.inp_bank_note = QLineEdit()
 
-        btn_save_b = QPushButton("Lưu Tài khoản Ngân hàng")
+        btn_save_b = QPushButton("Lưu")
         btn_save_b.setProperty("variant", "primary")
         btn_save_b.clicked.connect(self._save_bank)
 
-        btn_reset_b = QPushButton("Làm mới Form")
+        btn_reset_b = QPushButton("Làm mới")
         btn_reset_b.clicked.connect(self._reset_bank_form)
 
         form.addRow("Chọn Ngân hàng (*):", self.cmb_vn_bank)
@@ -107,14 +115,14 @@ class PartnersFinanceView(QWidget):
 
         right = QVBoxLayout()
         act_row = QHBoxLayout()
-        btn_test_qr = QPushButton("Xem thử Mã VietQR Chuyển khoản")
+        btn_test_qr = QPushButton("Xem mã QR")
         btn_test_qr.setProperty("variant", "success")
         btn_test_qr.clicked.connect(self._test_selected_bank_qr)
 
-        btn_del_b = QPushButton("Xoá Tài khoản")
+        btn_del_b = QPushButton("Xoá")
         btn_del_b.setProperty("variant", "danger")
         btn_del_b.clicked.connect(self._delete_selected_bank)
-        act_row.addWidget(QLabel("<b>Danh sách Tài khoản Ngân hàng của Thành Lương Mobile:</b>"))
+        act_row.addWidget(QLabel("<b>Danh sách tài khoản</b>"))
         act_row.addStretch()
         act_row.addWidget(btn_test_qr)
         act_row.addWidget(btn_del_b)
@@ -140,7 +148,7 @@ class PartnersFinanceView(QWidget):
         w = QWidget()
         lay = QHBoxLayout(w)
 
-        grp = QGroupBox("Lập Phiếu Thu / Phiếu Chi Vận hành")
+        grp = QGroupBox("Phiếu thu / chi")
         grp.setMaximumWidth(370)
         form = QFormLayout(grp)
 
@@ -149,8 +157,8 @@ class PartnersFinanceView(QWidget):
         self.lbl_fund_summary.setStyleSheet("background:#eff6ff; padding:8px; border-radius:6px; font-weight:bold; color:#1e3a8a;")
 
         self.cmb_tx_type = QComboBox()
-        self.cmb_tx_type.addItem("Phiếu CHI (Mặt bằng, Điện nước, Ship, Vật tư...)", "EXPENSE")
-        self.cmb_tx_type.addItem("Phiếu THU ngoài bán hàng", "INCOME")
+        self.cmb_tx_type.addItem("Phiếu chi", "EXPENSE")
+        self.cmb_tx_type.addItem("Phiếu thu", "INCOME")
 
         self.cmb_tx_channel = QComboBox()
         self.cmb_tx_channel.addItem("Quỹ Tiền mặt", "CASH")
@@ -160,9 +168,9 @@ class PartnersFinanceView(QWidget):
         self.spn_tx_amt = make_money_spinbox()
         self.inp_tx_partner = QLineEdit()
         self.inp_tx_desc = QLineEdit()
-        self.inp_tx_desc.setPlaceholderText("VD: Trả tiền điện tháng 12 / Phí gửi hàng ViettelPost...")
+        self.inp_tx_desc.setPlaceholderText("")
 
-        btn_add_tx = QPushButton("Ghi Sổ Quỹ")
+        btn_add_tx = QPushButton("Ghi sổ")
         btn_add_tx.setProperty("variant", "primary")
         btn_add_tx.clicked.connect(self._save_voucher)
 
@@ -180,110 +188,114 @@ class PartnersFinanceView(QWidget):
         self.tbl_cashbook.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
         self.tbl_cashbook.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
 
+        right = QWidget()
+        r_lay = QVBoxLayout(right)
+        r_lay.setContentsMargins(0, 0, 0, 0)
+        self.inp_tx_search = QLineEdit()
+        self.inp_tx_search.setPlaceholderText("Tìm mã, đối tác, diễn giải")
+        self.inp_tx_search.textChanged.connect(self._load_cashbook)
+        r_lay.addWidget(self.inp_tx_search)
+
+        filter_row = QHBoxLayout()
+        self.cmb_filter_type = QComboBox()
+        self.cmb_filter_type.addItem("Thu và chi", "")
+        self.cmb_filter_type.addItem("Chỉ thu", "INCOME")
+        self.cmb_filter_type.addItem("Chỉ chi", "EXPENSE")
+        self.cmb_filter_channel = QComboBox()
+        self.cmb_filter_channel.addItem("Mọi nguồn tiền", "")
+        self.cmb_filter_channel.addItem("Tiền mặt", "CASH")
+        self.cmb_filter_channel.addItem("Ngân hàng", "BANK")
+        self.cmb_filter_type.currentIndexChanged.connect(self._load_cashbook)
+        self.cmb_filter_channel.currentIndexChanged.connect(self._load_cashbook)
+        self.date_filter = DateFilter()
+        self.date_filter.changed.connect(self._load_cashbook)
+        filter_row.addWidget(self.cmb_filter_type)
+        filter_row.addWidget(self.cmb_filter_channel)
+        filter_row.addWidget(self.date_filter)
+        filter_row.addStretch()
+        r_lay.addLayout(filter_row)
+
+        r_lay.addWidget(self.tbl_cashbook, 1)
+        self.lbl_tx_summary = QLabel("")
+        self.lbl_tx_summary.setStyleSheet("font-weight:bold; color:#1e3a8a;")
+        tx_footer = QHBoxLayout()
+        self.lbl_tx_summary.setWordWrap(True)
+        tx_footer.addWidget(self.lbl_tx_summary, 1)
+        btn_del_tx = QPushButton("Xoá phiếu")
+        btn_del_tx.setProperty("variant", "danger")
+        btn_del_tx.clicked.connect(self._delete_voucher)
+        tx_footer.addWidget(btn_del_tx)
+        tx_footer.addWidget(
+            ExportButton(self.tbl_cashbook, "Sổ quỹ thu chi", note=self.date_filter.describe)
+        )
+        r_lay.addLayout(tx_footer)
+
         lay.addWidget(grp)
-        lay.addWidget(self.tbl_cashbook, 1)
+        lay.addWidget(right, 1)
         return w
 
-    # ==================== TAB 3: KHÁCH HÀNG & CÔNG NỢ ====================
+    # ==================== TAB 3 & 4: KHÁCH HÀNG / NHÀ CUNG CẤP ====================
+    def _build_partner_tab(self, search: QLineEdit, table: QTableWidget, headers, actions) -> QWidget:
+        """actions: danh sách (chữ nút, kiểu, hàm xử lý); phần tử thứ 2 là hành động Sửa."""
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        bar = QHBoxLayout()
+        bar.addWidget(search, 1)
+        for text, variant, handler in actions:
+            btn = QPushButton(text)
+            if variant:
+                btn.setProperty("variant", variant)
+            btn.clicked.connect(lambda _=False, h=handler: h())
+            bar.addWidget(btn)
+        title = "Công nợ khách hàng" if table is self.tbl_customers else "Công nợ nhà cung cấp"
+        bar.addWidget(ExportButton(table, title))
+        lay.addLayout(bar)
+
+        table.setColumnCount(len(headers))
+        table.setHorizontalHeaderLabels(headers)
+        table.setColumnHidden(0, True)
+        table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        table.doubleClicked.connect(lambda _=None, h=actions[1][2]: h())
+        for col in range(3, len(headers)):
+            table.setColumnWidth(col, 135)
+        lay.addWidget(table, 1)
+        return w
+
     def _build_customers_tab(self) -> QWidget:
-        w = QWidget()
-        lay = QHBoxLayout(w)
-
-        grp = QGroupBox("Thêm Khách hàng mới")
-        grp.setMaximumWidth(340)
-        form = QFormLayout(grp)
-        self.inp_c_name = QLineEdit()
-        self.inp_c_phone = QLineEdit()
-        self.inp_c_cccd = QLineEdit()
-        self.inp_c_addr = QLineEdit()
-        self.cmb_c_group = QComboBox()
-        for code, lbl in [("RETAIL", "Khách lẻ"), ("VIP", "Khách thân thiết VIP"), ("DEALER", "Thợ / Đại lý"), ("PROJECT", "Khách Dự án")]:
-            self.cmb_c_group.addItem(lbl, code)
-        btn_save_c = QPushButton("Lưu Khách hàng")
-        btn_save_c.setProperty("variant", "primary")
-        btn_save_c.clicked.connect(self._save_customer)
-        form.addRow("Họ tên (*):", self.inp_c_name)
-        form.addRow("Số điện thoại:", self.inp_c_phone)
-        form.addRow("Số CCCD:", self.inp_c_cccd)
-        form.addRow("Địa chỉ:", self.inp_c_addr)
-        form.addRow("Nhóm khách:", self.cmb_c_group)
-        form.addRow("", btn_save_c)
-
-        right = QVBoxLayout()
-        bar = QHBoxLayout()
         self.inp_c_search = QLineEdit()
-        self.inp_c_search.setPlaceholderText("Tìm khách hàng theo tên, SĐT...")
+        self.inp_c_search.setPlaceholderText("Tìm tên, SĐT")
         self.inp_c_search.textChanged.connect(self._load_customers)
-        btn_collect = QPushButton("Thu Công Nợ Khách + Tạo Mã QR")
-        btn_collect.setProperty("variant", "success")
-        btn_collect.clicked.connect(self._collect_debt)
-        bar.addWidget(self.inp_c_search, 1)
-        bar.addWidget(btn_collect)
-        right.addLayout(bar)
+        self.tbl_customers = QTableWidget()
+        return self._build_partner_tab(
+            self.inp_c_search,
+            self.tbl_customers,
+            ["ID", "Mã KH", "Họ tên Khách hàng", "SĐT", "Nhóm", "Tổng đã mua", "Công nợ Phải thu"],
+            [
+                ("Thêm", "primary", self._add_customer),
+                ("Sửa", "", self._edit_customer),
+                ("Xoá", "danger", self._delete_customer),
+                ("Thu nợ", "success", self._collect_debt),
+            ],
+        )
 
-        self.tbl_customers = QTableWidget(0, 7)
-        self.tbl_customers.setHorizontalHeaderLabels(["ID", "Mã KH", "Họ tên Khách hàng", "SĐT", "Nhóm", "Tổng đã mua", "Công nợ Phải thu"])
-        self.tbl_customers.setColumnHidden(0, True)
-        self.tbl_customers.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.tbl_customers.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.tbl_customers.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        right.addWidget(self.tbl_customers, 1)
-
-        lay.addWidget(grp)
-        lay.addLayout(right, 1)
-        return w
-
-    # ==================== TAB 4: NHÀ CUNG CẤP ====================
     def _build_suppliers_tab(self) -> QWidget:
-        w = QWidget()
-        lay = QHBoxLayout(w)
-
-        grp = QGroupBox("Thêm Nhà cung cấp")
-        grp.setMaximumWidth(360)
-        form = QFormLayout(grp)
-        self.inp_s_name = QLineEdit()
-        self.inp_s_phone = QLineEdit()
-        self.inp_s_addr = QLineEdit()
-        self.cmb_s_bank = QComboBox()
-        self.cmb_s_bank.addItem("-- Ngân hàng của NCC (nếu có) --", None)
-        for b in VIETNAM_BANKS:
-            self.cmb_s_bank.addItem(f"{b['code']} - {b['bin']}", b)
-        self.inp_s_acc = QLineEdit()
-        self.inp_s_holder = QLineEdit()
-        btn_save_s = QPushButton("Lưu Nhà cung cấp")
-        btn_save_s.setProperty("variant", "primary")
-        btn_save_s.clicked.connect(self._save_supplier)
-        form.addRow("Tên Nhà cung cấp (*):", self.inp_s_name)
-        form.addRow("SĐT liên hệ:", self.inp_s_phone)
-        form.addRow("Địa chỉ:", self.inp_s_addr)
-        form.addRow("Ngân hàng NCC:", self.cmb_s_bank)
-        form.addRow("Số TK NCC:", self.inp_s_acc)
-        form.addRow("Chủ TK NCC:", self.inp_s_holder)
-        form.addRow("", btn_save_s)
-
-        right = QVBoxLayout()
-        bar = QHBoxLayout()
         self.inp_s_search = QLineEdit()
-        self.inp_s_search.setPlaceholderText("Tìm nhà cung cấp...")
+        self.inp_s_search.setPlaceholderText("Tìm tên, SĐT, người liên hệ")
         self.inp_s_search.textChanged.connect(self._load_suppliers)
-        btn_pay_sup = QPushButton("Trả Công Nợ NCC")
-        btn_pay_sup.setProperty("variant", "warning")
-        btn_pay_sup.clicked.connect(self._pay_sup_debt)
-        bar.addWidget(self.inp_s_search, 1)
-        bar.addWidget(btn_pay_sup)
-        right.addLayout(bar)
-
-        self.tbl_suppliers = QTableWidget(0, 6)
-        self.tbl_suppliers.setHorizontalHeaderLabels(["ID", "Mã NCC", "Tên Nhà cung cấp", "SĐT", "Tổng đã nhập", "Nợ Phải trả NCC"])
-        self.tbl_suppliers.setColumnHidden(0, True)
-        self.tbl_suppliers.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.tbl_suppliers.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.tbl_suppliers.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        right.addWidget(self.tbl_suppliers, 1)
-
-        lay.addWidget(grp)
-        lay.addLayout(right, 1)
-        return w
+        self.tbl_suppliers = QTableWidget()
+        return self._build_partner_tab(
+            self.inp_s_search,
+            self.tbl_suppliers,
+            ["ID", "Mã NCC", "Tên Nhà cung cấp", "Người liên hệ", "SĐT", "Địa chỉ", "Tổng đã nhập", "Nợ Phải trả"],
+            [
+                ("Thêm", "primary", self._add_supplier),
+                ("Sửa", "", self._edit_supplier),
+                ("Xoá", "danger", self._delete_supplier),
+                ("Trả nợ", "warning", self._pay_sup_debt),
+            ],
+        )
 
     # ==================== XỬ LÝ DỮ LIỆU ====================
     def refresh_data(self) -> None:
@@ -298,7 +310,7 @@ class PartnersFinanceView(QWidget):
             self.tbl_banks.setItem(i, 3, QTableWidgetItem(b["account_number"]))
             self.tbl_banks.setItem(i, 4, QTableWidgetItem(b["account_holder"]))
             self.tbl_banks.setItem(i, 5, QTableWidgetItem(format_vnd(b["current_balance"])))
-            self.tbl_banks.setItem(i, 6, QTableWidgetItem("Mặc định ★" if b["is_default"] else ""))
+            self.tbl_banks.setItem(i, 6, QTableWidgetItem("Mặc định" if b["is_default"] else ""))
             self.cmb_tx_bank.addItem(f"{b['bank_code']} - {b['account_number']}", b["id"])
 
         funds = get_fund_balances()
@@ -308,10 +320,30 @@ class PartnersFinanceView(QWidget):
             f"Tổng Thanh khoản: {format_vnd(funds['total_liquid_funds'])}"
         )
 
-        txs = list_cashbook_transactions()
+        self._load_cashbook()
+        self._load_customers()
+        self._load_suppliers()
+
+    def _load_cashbook(self) -> None:
+        d1, d2 = self.date_filter.date_range()
+        txs = list_cashbook_transactions(
+            date_from=d1,
+            date_to=d2,
+            channel=self.cmb_filter_channel.currentData() or "",
+            tx_type=self.cmb_filter_type.currentData() or "",
+            search=self.inp_tx_search.text(),
+        )
+        income = sum(t["amount"] for t in txs if t["tx_type"] == "INCOME")
+        expense = sum(t["amount"] for t in txs if t["tx_type"] != "INCOME")
+        self.lbl_tx_summary.setText(
+            f"{len(txs)} giao dịch | Thu: {format_vnd(income)} | Chi: {format_vnd(expense)}"
+            f" | Chênh lệch: {format_vnd(income - expense)}"
+        )
         self.tbl_cashbook.setRowCount(len(txs))
         for i, tx in enumerate(txs):
-            self.tbl_cashbook.setItem(i, 0, QTableWidgetItem(tx["tx_code"]))
+            code_item = QTableWidgetItem(tx["tx_code"])
+            code_item.setData(Qt.ItemDataRole.UserRole, tx["id"])
+            self.tbl_cashbook.setItem(i, 0, code_item)
             self.tbl_cashbook.setItem(i, 1, QTableWidgetItem(tx["tx_date"]))
             is_in = tx["tx_type"] == "INCOME"
             t_it = QTableWidgetItem("THU (+)" if is_in else "CHI (-)")
@@ -321,9 +353,6 @@ class PartnersFinanceView(QWidget):
             self.tbl_cashbook.setItem(i, 4, QTableWidgetItem(format_vnd(tx["amount"])))
             self.tbl_cashbook.setItem(i, 5, QTableWidgetItem(tx["counterparty_name"]))
             self.tbl_cashbook.setItem(i, 6, QTableWidgetItem(tx["description"]))
-
-        self._load_customers()
-        self._load_suppliers()
 
     def _reset_bank_form(self) -> None:
         self.editing_bank_id = None
@@ -391,9 +420,30 @@ class PartnersFinanceView(QWidget):
             return
         bid = int(self.tbl_banks.item(row, 0).text())
         if ask_confirm(self, "Xoá tài khoản", "Bạn muốn xoá tài khoản ngân hàng này?"):
-            delete_bank_account(bid)
+            try:
+                result = delete_bank_account(bid)
+            except Exception as exc:
+                show_error(self, "Không thể xoá", str(exc))
+                return
             self._reset_bank_form()
             self.refresh_data()
+            if result == "DEACTIVATED":
+                show_info(self, "Đã ngừng sử dụng", "Tài khoản đã có chứng từ nên được giữ lại và ngừng sử dụng.")
+
+    def _delete_voucher(self) -> None:
+        row = self.tbl_cashbook.currentRow()
+        if row < 0:
+            show_info(self, "Chọn phiếu", "Hãy chọn phiếu thu / chi cần xoá.")
+            return
+        item = self.tbl_cashbook.item(row, 0)
+        if not ask_confirm(self, "Xoá phiếu", f"Xoá phiếu {item.text()}? Số dư quỹ sẽ được tính lại."):
+            return
+        try:
+            delete_cashbook_voucher(item.data(Qt.ItemDataRole.UserRole))
+        except Exception as exc:
+            show_error(self, "Không thể xoá", str(exc))
+            return
+        self.refresh_data()
 
     def _save_voucher(self) -> None:
         try:
@@ -414,99 +464,147 @@ class PartnersFinanceView(QWidget):
         except Exception as exc:
             show_error(self, "Lỗi", str(exc))
 
+    @staticmethod
+    def _selected_row_id(table: QTableWidget) -> Optional[int]:
+        row = table.currentRow()
+        if row < 0 or table.item(row, 0) is None:
+            return None
+        return int(table.item(row, 0).text())
+
+    @staticmethod
+    def _fill_row(table: QTableWidget, row: int, values) -> None:
+        for col, value in enumerate(values):
+            table.setItem(row, col, QTableWidgetItem(str(value or "")))
+
     def _load_customers(self) -> None:
         rows = list_customers(search=self.inp_c_search.text())
         self.tbl_customers.setRowCount(len(rows))
         for i, c in enumerate(rows):
-            self.tbl_customers.setItem(i, 0, QTableWidgetItem(str(c["id"])))
-            self.tbl_customers.setItem(i, 1, QTableWidgetItem(c["code"]))
-            self.tbl_customers.setItem(i, 2, QTableWidgetItem(c["full_name"]))
-            self.tbl_customers.setItem(i, 3, QTableWidgetItem(c["phone"]))
-            self.tbl_customers.setItem(i, 4, QTableWidgetItem(c["customer_group"]))
-            self.tbl_customers.setItem(i, 5, QTableWidgetItem(format_vnd(c["total_spent"])))
-            d_it = QTableWidgetItem(format_vnd(c["debt_balance"]))
-            if float(c["debt_balance"]) > 0:
-                d_it.setForeground(QColor("#dc2626"))
-            self.tbl_customers.setItem(i, 6, d_it)
-
-    def _save_customer(self) -> None:
-        try:
-            save_customer(
-                {
-                    "full_name": self.inp_c_name.text(),
-                    "phone": self.inp_c_phone.text(),
-                    "id_card_number": self.inp_c_cccd.text(),
-                    "address": self.inp_c_addr.text(),
-                    "customer_group": self.cmb_c_group.currentData(),
-                }
+            self._fill_row(
+                self.tbl_customers,
+                i,
+                [
+                    c["id"], c["code"], c["full_name"], format_phone(c["phone"]),
+                    CUSTOMER_GROUP_LABELS.get(c["customer_group"], c["customer_group"]),
+                    format_vnd(c["total_spent"]), format_vnd(c["debt_balance"]),
+                ],
             )
-            self.inp_c_name.clear()
-            self.inp_c_phone.clear()
-            self.inp_c_cccd.clear()
-            self.inp_c_addr.clear()
-            self._load_customers()
-        except Exception as exc:
-            show_error(self, "Lỗi", str(exc))
-
-    def _collect_debt(self) -> None:
-        row = self.tbl_customers.currentRow()
-        if row < 0:
-            show_info(self, "Chọn khách hàng", "Hãy chọn khách hàng cần thu công nợ.")
-            return
-        cid = int(self.tbl_customers.item(row, 0).text())
-        cname = self.tbl_customers.item(row, 2).text()
-        amt, ok = QInputDialog.getDouble(self, "Thu Công nợ Khách hàng", f"Nhập số tiền khách '{cname}' thanh toán:", 500_000, 1_000, 99_000_000_000, 0)
-        if not ok:
-            return
-        def_bank = get_default_bank_account()
-        collect_customer_debt(cid, amt, channel="BANK" if def_bank else "CASH", bank_account_id=def_bank["id"] if def_bank else None)
-        self.refresh_data()
-        if def_bank:
-            QrPaymentDialog(def_bank, amt, f"THUNO {cname}", self).exec()
+            if float(c["debt_balance"]) > 0:
+                self.tbl_customers.item(i, 6).setForeground(QColor("#dc2626"))
 
     def _load_suppliers(self) -> None:
         rows = list_suppliers(search=self.inp_s_search.text())
         self.tbl_suppliers.setRowCount(len(rows))
         for i, s in enumerate(rows):
-            self.tbl_suppliers.setItem(i, 0, QTableWidgetItem(str(s["id"])))
-            self.tbl_suppliers.setItem(i, 1, QTableWidgetItem(s["code"]))
-            self.tbl_suppliers.setItem(i, 2, QTableWidgetItem(s["name"]))
-            self.tbl_suppliers.setItem(i, 3, QTableWidgetItem(s["phone"]))
-            self.tbl_suppliers.setItem(i, 4, QTableWidgetItem(format_vnd(s["total_purchased"])))
-            self.tbl_suppliers.setItem(i, 5, QTableWidgetItem(format_vnd(s["debt_balance"])))
-
-    def _save_supplier(self) -> None:
-        b_meta = self.cmb_s_bank.currentData()
-        try:
-            save_supplier(
-                {
-                    "name": self.inp_s_name.text(),
-                    "phone": self.inp_s_phone.text(),
-                    "address": self.inp_s_addr.text(),
-                    "bank_bin": b_meta["bin"] if b_meta else "",
-                    "bank_name": b_meta["name"] if b_meta else "",
-                    "bank_account": self.inp_s_acc.text(),
-                    "bank_holder": self.inp_s_holder.text(),
-                }
+            self._fill_row(
+                self.tbl_suppliers,
+                i,
+                [
+                    s["id"], s["code"], s["name"], s["contact_person"], format_phone(s["phone"]), s["address"],
+                    format_vnd(s["total_purchased"]), format_vnd(s["debt_balance"]),
+                ],
             )
-            self.inp_s_name.clear()
-            self.inp_s_phone.clear()
-            self.inp_s_acc.clear()
+            if float(s["debt_balance"]) > 0:
+                self.tbl_suppliers.item(i, 7).setForeground(QColor("#dc2626"))
+
+    def _add_customer(self) -> None:
+        if CustomerDialog(parent=self).exec():
+            self._load_customers()
+
+    def _edit_customer(self) -> None:
+        cid = self._selected_row_id(self.tbl_customers)
+        if not cid:
+            show_info(self, "Chọn khách hàng", "Hãy chọn khách hàng cần sửa.")
+            return
+        if CustomerDialog(get_customer(cid), self).exec():
+            self._load_customers()
+
+    def _delete_customer(self) -> None:
+        cid = self._selected_row_id(self.tbl_customers)
+        if cid and ask_confirm(self, "Xoá khách hàng", "Bạn muốn xoá khách hàng này?"):
+            try:
+                delete_customer(cid)
+                self._load_customers()
+            except Exception as exc:
+                show_error(self, "Không thể xoá", str(exc))
+
+    def _add_supplier(self) -> None:
+        if SupplierDialog(parent=self).exec():
             self._load_suppliers()
+
+    def _edit_supplier(self) -> None:
+        sid = self._selected_row_id(self.tbl_suppliers)
+        if not sid:
+            show_info(self, "Chọn Nhà cung cấp", "Hãy chọn Nhà cung cấp cần sửa.")
+            return
+        if SupplierDialog(get_supplier(sid), self).exec():
+            self._load_suppliers()
+
+    def _delete_supplier(self) -> None:
+        sid = self._selected_row_id(self.tbl_suppliers)
+        if sid and ask_confirm(self, "Xoá Nhà cung cấp", "Bạn muốn xoá nhà cung cấp này?"):
+            try:
+                delete_supplier(sid)
+                self._load_suppliers()
+            except Exception as exc:
+                show_error(self, "Không thể xoá", str(exc))
+
+    def _ask_payment(self, title: str, prompt: str, debt: float):
+        """Hỏi số tiền (mặc định bằng số nợ) và nguồn tiền. Trả None nếu người dùng huỷ."""
+        amt, ok = QInputDialog.getDouble(self, title, prompt, debt, 1, debt, 0)
+        if not ok:
+            return None
+        bank = get_default_bank_account()
+        options = ["Tiền mặt"]
+        if bank:
+            options.append(f"Chuyển khoản {bank['bank_code']} - {bank['account_number']}")
+        picked, ok = QInputDialog.getItem(self, title, "Nguồn tiền:", options, 0, False)
+        if not ok:
+            return None
+        use_bank = bank is not None and picked != options[0]
+        return amt, ("BANK" if use_bank else "CASH"), (bank if use_bank else None)
+
+    def _collect_debt(self) -> None:
+        cid = self._selected_row_id(self.tbl_customers)
+        if not cid:
+            show_info(self, "Chọn khách hàng", "Hãy chọn khách hàng cần thu công nợ.")
+            return
+        cust = get_customer(cid)
+        debt = float(cust["debt_balance"])
+        if debt <= 0:
+            show_info(self, "Không có công nợ", f"Khách '{cust['full_name']}' không còn nợ.")
+            return
+        picked = self._ask_payment("Thu Công nợ Khách hàng", f"Khách '{cust['full_name']}' đang nợ {format_vnd(debt)}. Số tiền thu:", debt)
+        if not picked:
+            return
+        amt, channel, bank = picked
+        try:
+            if bank:
+                QrPaymentDialog(bank, amt, f"THUNO {cust['code']}", self).exec()
+                if not ask_confirm(self, "Xác nhận đã nhận tiền", f"Đã nhận được {format_vnd(amt)} vào tài khoản?"):
+                    return
+            collect_customer_debt(cid, amt, channel=channel, bank_account_id=bank["id"] if bank else None)
+            self.refresh_data()
         except Exception as exc:
-            show_error(self, "Lỗi", str(exc))
+            show_error(self, "Lỗi thu nợ", str(exc))
 
     def _pay_sup_debt(self) -> None:
-        row = self.tbl_suppliers.currentRow()
-        if row < 0:
+        sid = self._selected_row_id(self.tbl_suppliers)
+        if not sid:
             show_info(self, "Chọn Nhà cung cấp", "Hãy chọn Nhà cung cấp cần trả nợ.")
             return
-        sid = int(self.tbl_suppliers.item(row, 0).text())
-        sname = self.tbl_suppliers.item(row, 2).text()
-        amt, ok = QInputDialog.getDouble(self, "Trả nợ Nhà cung cấp", f"Nhập số tiền thanh toán cho '{sname}':", 1_000_000, 1_000, 99_000_000_000, 0)
-        if not ok:
+        sup = get_supplier(sid)
+        debt = float(sup["debt_balance"])
+        if debt <= 0:
+            show_info(self, "Không có công nợ", f"Không còn nợ '{sup['name']}'.")
             return
-        def_bank = get_default_bank_account()
-        pay_supplier_debt(sid, amt, channel="BANK" if def_bank else "CASH", bank_account_id=def_bank["id"] if def_bank else None)
-        self.refresh_data()
-        show_info(self, "Đã thanh toán", f"Đã ghi nhận trả công nợ {format_vnd(amt)} cho {sname}.")
+        picked = self._ask_payment("Trả nợ Nhà cung cấp", f"Đang nợ '{sup['name']}' {format_vnd(debt)}. Số tiền trả:", debt)
+        if not picked:
+            return
+        amt, channel, bank = picked
+        try:
+            pay_supplier_debt(sid, amt, channel=channel, bank_account_id=bank["id"] if bank else None)
+            self.refresh_data()
+            show_info(self, "Đã thanh toán", f"Đã ghi nhận trả công nợ {format_vnd(amt)} cho {sup['name']}.")
+        except Exception as exc:
+            show_error(self, "Lỗi trả nợ", str(exc))

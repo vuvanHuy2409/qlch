@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.services.project_service import delete_project
 from app.services.product_service import list_imeis, list_products
 from app.services.project_service import (
     get_project_detail,
@@ -34,7 +35,9 @@ from app.services.project_service import (
     save_project,
 )
 from app.services.settings_service import get_bank_account, get_shop_settings, list_bank_accounts
-from app.ui.theme import KpiCard, make_money_spinbox, open_path_in_os, show_error, show_info
+from app.ui.theme import KpiCard, ask_confirm, make_money_spinbox, open_path_in_os, show_error, show_info
+from app.ui.widgets.date_filter import DateFilter
+from app.ui.widgets.export_button import ExportButton
 from app.utils.excel_engine import export_project_excel
 from app.utils.printer_engine import open_tall_receipt_preview
 from app.utils.vn_money import format_vnd, parse_money
@@ -66,23 +69,27 @@ class ProjectsView(QWidget):
         # =====================================================================
         # BÊN TRÁI: DANH SÁCH BẢNG TÍNH ĐÃ LƯU
         # =====================================================================
-        left = QGroupBox("Các Bảng Tính Giá Đã Lưu")
+        left = QGroupBox("Đã lưu")
+        left.setMinimumWidth(230)
         left.setMaximumWidth(330)
         l_lay = QVBoxLayout(left)
 
-        s_bar = QHBoxLayout()
+        s_bar = QVBoxLayout()
         self.inp_search = QLineEdit()
-        self.inp_search.setPlaceholderText("🔍 Tìm tên gói / khách...")
+        self.inp_search.setPlaceholderText("Tìm tên, khách")
         self.inp_search.textChanged.connect(self._load_saved_list)
-        btn_new = QPushButton("+ Tạo mới")
+        btn_new = QPushButton("Tạo mới")
         btn_new.setProperty("variant", "primary")
         btn_new.clicked.connect(self._reset_builder)
-        s_bar.addWidget(self.inp_search, 1)
+        s_bar.addWidget(self.inp_search)
         s_bar.addWidget(btn_new)
         l_lay.addLayout(s_bar)
+        self.date_filter = DateFilter(vertical=True)
+        self.date_filter.changed.connect(self._load_saved_list)
+        l_lay.addWidget(self.date_filter)
 
         self.tbl_saved = QTableWidget(0, 3)
-        self.tbl_saved.setHorizontalHeaderLabels(["ID", "Tên Gói / Sản phẩm Build", "Giá báo khách"])
+        self.tbl_saved.setHorizontalHeaderLabels(["ID", "Tên gói", "Giá bán"])
         self.tbl_saved.setColumnHidden(0, True)
         self.tbl_saved.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.tbl_saved.setColumnWidth(2, 110)
@@ -90,6 +97,11 @@ class ProjectsView(QWidget):
         self.tbl_saved.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.tbl_saved.itemSelectionChanged.connect(self._on_saved_selected)
         l_lay.addWidget(self.tbl_saved, 1)
+        btn_delete = QPushButton("Xoá báo giá")
+        btn_delete.setProperty("variant", "danger")
+        btn_delete.clicked.connect(self._delete_current)
+        l_lay.addWidget(btn_delete)
+        l_lay.addWidget(ExportButton(self.tbl_saved, "Danh sách báo giá", note=self.date_filter.describe))
 
         # =====================================================================
         # BÊN PHẢI: BẢNG TÍNH VỐN ĐẦU VÀO • TIỀN THIẾT KẾ • GIÁ BÁN
@@ -99,9 +111,6 @@ class ProjectsView(QWidget):
         r_lay.setContentsMargins(6, 0, 0, 0)
         r_lay.setSpacing(8)
 
-        title = QLabel("BẢNG TÍNH VỐN ĐẦU VÀO • PHÍ THIẾT KẾ • GIÁ BÁN BÁO KHÁCH")
-        title.setStyleSheet("font-size:15px; font-weight:bold; color:#1e3a8a;")
-        r_lay.addWidget(title)
 
         # 4 Thẻ kết quả to rõ tức thời
         cards_row = QHBoxLayout()
@@ -114,11 +123,11 @@ class ProjectsView(QWidget):
         r_lay.addLayout(cards_row)
 
         # Thông tin tên gói & khách hàng gọn 2 dòng
-        meta_grp = QGroupBox("Thông tin Gói Sản phẩm / Báo giá")
+        meta_grp = QGroupBox("Thông tin")
         m_form = QFormLayout(meta_grp)
         m_row1 = QHBoxLayout()
         self.inp_title = QLineEdit()
-        self.inp_title.setPlaceholderText("VD: Bộ mạch điều khiển tự động / Combo Loa + Màn hình / Máy dựng theo yêu cầu...")
+        self.inp_title.setPlaceholderText("")
         self.cmb_bank = QComboBox()
         m_row1.addWidget(self.inp_title, 2)
         m_row1.addWidget(QLabel("TK Ngân hàng in QR:"))
@@ -126,11 +135,11 @@ class ProjectsView(QWidget):
 
         m_row2 = QHBoxLayout()
         self.inp_cust_name = QLineEdit()
-        self.inp_cust_name.setPlaceholderText("Tên khách hàng (nếu có)")
+        self.inp_cust_name.setPlaceholderText("Tên khách")
         self.inp_cust_phone = QLineEdit()
         self.inp_cust_phone.setPlaceholderText("Số điện thoại")
         self.inp_note = QLineEdit()
-        self.inp_note.setPlaceholderText("Ghi chú bảo hành / yêu cầu kỹ thuật...")
+        self.inp_note.setPlaceholderText("Ghi chú")
         m_row2.addWidget(self.inp_cust_name, 1)
         m_row2.addWidget(self.inp_cust_phone, 1)
         m_row2.addWidget(self.inp_note, 2)
@@ -141,12 +150,12 @@ class ProjectsView(QWidget):
 
         # Thanh nút thêm linh kiện/thiết bị cực kỳ đơn giản
         bar_items = QHBoxLayout()
-        lbl_it = QLabel("<b>Danh sách Linh kiện / Thiết bị cấu thành:</b>")
-        btn_pick_stock = QPushButton("+ Chọn Linh kiện / Máy từ Kho")
+        lbl_it = QLabel("<b>Linh kiện</b>")
+        btn_pick_stock = QPushButton("Chọn từ kho")
         btn_pick_stock.setProperty("variant", "primary")
         btn_pick_stock.clicked.connect(self._pick_from_stock)
 
-        btn_add_manual = QPushButton("+ Tự gõ thêm Linh kiện / Vật tư ngoài")
+        btn_add_manual = QPushButton("Thêm ngoài kho")
         btn_add_manual.clicked.connect(self._add_manual_part)
 
         bar_items.addWidget(lbl_it)
@@ -157,19 +166,19 @@ class ProjectsView(QWidget):
 
         self.tbl_parts = QTableWidget(0, 6)
         self.tbl_parts.setHorizontalHeaderLabels(
-            ["Tên Linh kiện / Thiết bị", "SL", "Giá Đầu vào (Vốn/1 ĐV)", "Giá Bán tính khách (/1 ĐV)", "Thành tiền Bán", "Xoá"]
+            ["Linh kiện", "SL", "Giá vốn", "Giá bán", "Thành tiền", "Xoá"]
         )
         self.tbl_parts.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.tbl_parts.setColumnWidth(1, 55)
-        self.tbl_parts.setColumnWidth(2, 150)
-        self.tbl_parts.setColumnWidth(3, 160)
-        self.tbl_parts.setColumnWidth(4, 135)
-        self.tbl_parts.setColumnWidth(5, 58)
+        self.tbl_parts.setColumnWidth(2, 120)
+        self.tbl_parts.setColumnWidth(3, 120)
+        self.tbl_parts.setColumnWidth(4, 115)
+        self.tbl_parts.setColumnWidth(5, 64)
         self.tbl_parts.itemChanged.connect(self._on_part_cell_edited)
         r_lay.addWidget(self.tbl_parts, 1)
 
         # Khung nhập Tiền Thiết Kế & Chi Phí Phụ cực kỳ rõ ràng (không cần tạo dòng phức tạp)
-        fee_grp = QGroupBox("Nhập Tiền Thiết kế, Chi phí phụ & Giảm giá")
+        fee_grp = QGroupBox("Công và giảm giá")
         fee_lay = QHBoxLayout(fee_grp)
 
         self.spn_design_sell = make_money_spinbox()
@@ -182,12 +191,12 @@ class ProjectsView(QWidget):
         self.spn_discount.valueChanged.connect(self._recalc_cards)
 
         f_left = QFormLayout()
-        f_left.addRow("Tiền Thiết kế / Công lắp đặt thu khách:", self.spn_design_sell)
-        self.lbl_design_cost_row = QLabel("Chi phí phụ đầu vào (Vỏ hộp, dây, ship...):")
+        f_left.addRow("Tiền công:", self.spn_design_sell)
+        self.lbl_design_cost_row = QLabel("Chi phí phụ:")
         f_left.addRow(self.lbl_design_cost_row, self.spn_design_cost)
 
         f_right = QFormLayout()
-        f_right.addRow("Giảm giá / Chiết khấu cho khách:", self.spn_discount)
+        f_right.addRow("Giảm giá:", self.spn_discount)
 
         fee_lay.addLayout(f_left, 3)
         fee_lay.addLayout(f_right, 2)
@@ -195,24 +204,24 @@ class ProjectsView(QWidget):
 
         # Thanh nút hành động cuối trang
         act_row = QHBoxLayout()
-        btn_save = QPushButton("💾 Lưu Bảng Tính")
+        btn_save = QPushButton("Lưu")
         btn_save.clicked.connect(self._save_builder)
 
-        btn_print_quote = QPushButton("🖨️ Xem & In Báo Giá (Khổ Nhỏ Dài + QR)")
+        btn_print_quote = QPushButton("In báo giá")
         btn_print_quote.setProperty("variant", "primary")
         btn_print_quote.setMinimumHeight(38)
         btn_print_quote.clicked.connect(self._preview_tall_quote)
 
-        btn_xl_client = QPushButton("📊 Xuất Excel Báo Khách")
+        btn_xl_client = QPushButton("Excel khách")
         btn_xl_client.setProperty("variant", "success")
         btn_xl_client.setMinimumHeight(38)
         btn_xl_client.clicked.connect(lambda: self._export_excel(internal_mode=False))
 
-        btn_xl_internal = QPushButton("📊 Xuất Excel Nội Bộ (Đủ Giá Vốn)")
+        btn_xl_internal = QPushButton("Excel nội bộ")
         btn_xl_internal.setMinimumHeight(38)
         btn_xl_internal.clicked.connect(lambda: self._export_excel(internal_mode=True))
 
-        btn_to_pos = QPushButton("⚡ Chuyển sang Bán hàng & Xuất Hoá đơn")
+        btn_to_pos = QPushButton("Chuyển sang bán")
         btn_to_pos.setProperty("variant", "warning")
         btn_to_pos.setMinimumHeight(38)
         btn_to_pos.clicked.connect(self._push_to_pos_checkout)
@@ -251,7 +260,8 @@ class ProjectsView(QWidget):
         self._recalc_cards()
 
     def _load_saved_list(self) -> None:
-        rows = list_projects(search=self.inp_search.text())
+        d1, d2 = self.date_filter.date_range()
+        rows = list_projects(search=self.inp_search.text(), date_from=d1, date_to=d2)
         self.tbl_saved.setRowCount(len(rows))
         for i, p in enumerate(rows):
             self.tbl_saved.setItem(i, 0, QTableWidgetItem(str(p["id"])))
@@ -269,6 +279,20 @@ class ProjectsView(QWidget):
         self.spn_design_cost.setValue(0)
         self.spn_discount.setValue(0)
         self._render_parts_table()
+
+    def _delete_current(self) -> None:
+        if not self.current_id:
+            show_info(self, "Chọn báo giá", "Hãy chọn báo giá cần xoá trong danh sách.")
+            return
+        if not ask_confirm(self, "Xoá báo giá", f"Xoá báo giá '{self.inp_title.text()}'?"):
+            return
+        try:
+            delete_project(self.current_id)
+        except Exception as exc:
+            show_error(self, "Không thể xoá", str(exc))
+            return
+        self._reset_builder()
+        self._load_saved_list()
 
     def _on_saved_selected(self) -> None:
         row = self.tbl_saved.currentRow()
@@ -303,7 +327,7 @@ class ProjectsView(QWidget):
                         "quantity": float(it["quantity"]),
                         "unit_cost": float(it["unit_cost"]),
                         "unit_price": float(it["unit_price"]),
-                        "warranty_months": int(it.get("warranty_months", 6) or 6),
+                        "warranty_months": int(6 if it.get("warranty_months") is None else it["warranty_months"]),
                     }
                 )
         self.part_rows = parts
@@ -349,7 +373,7 @@ class ProjectsView(QWidget):
                 "quantity": 1.0,
                 "unit_cost": ucost,
                 "unit_price": uprice,
-                "warranty_months": int(p["warranty_months"] or 6),
+                "warranty_months": int(6 if p["warranty_months"] is None else p["warranty_months"]),
             }
         )
         self._render_parts_table()
@@ -390,7 +414,7 @@ class ProjectsView(QWidget):
             self.tbl_parts.setItem(idx, 3, c_price)
             self.tbl_parts.setItem(idx, 4, c_tot)
 
-            btn_rm = QPushButton("✕")
+            btn_rm = QPushButton("Xoá")
             btn_rm.setProperty("variant", "danger")
             btn_rm.clicked.connect(lambda _, row_i=idx: self._remove_part(row_i))
             self.tbl_parts.setCellWidget(idx, 5, btn_rm)
@@ -548,7 +572,7 @@ class ProjectsView(QWidget):
             receipt_items,
             shop,
             bank,
-            paper_size="K80",
+            paper_size=shop.get("default_paper_size") or "K80",
             doc_title="PHIẾU BÁO GIÁ & THIẾT KẾ",
         )
 

@@ -5,189 +5,166 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QColor, QPalette, QPixmap
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
+    QApplication,
+    QDateTimeEdit,
     QDoubleSpinBox,
     QFrame,
+    QGroupBox,
     QLabel,
     QMessageBox,
+    QPushButton,
+    QTabWidget,
+    QTableWidget,
     QVBoxLayout,
     QWidget,
 )
 
 APP_QSS = """
-QMainWindow, QWidget#CentralRoot {
-    background-color: #f1f5f9;
-    color: #0f172a;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
-    font-size: 13px;
-}
+QMainWindow, QDialog, QWidget#CentralRoot { background-color: #f4f6fb; color: #0f172a; }
+QWidget { font-size: 13px; }
 
-QFrame#TopBar {
-    background-color: #0f172a;
-    border-bottom: 2px solid #1d4ed8;
-}
-
-QFrame#SideBar {
-    background-color: #1e293b;
-    border-right: 1px solid #334155;
-}
+QFrame#TopBar { background-color: #0f172a; border-bottom: 3px solid #2563eb; }
+QFrame#SideBar { background-color: #111c33; }
 
 QPushButton#NavButton {
-    text-align: left;
-    padding: 11px 14px;
-    border: none;
-    border-radius: 6px;
-    color: #cbd5e1;
-    background-color: transparent;
-    font-size: 13px;
-    font-weight: 600;
+    text-align: left; padding: 11px 14px; border: none; border-radius: 8px;
+    color: #cbd5e1; background-color: transparent; font-size: 13px; font-weight: 600;
 }
+QPushButton#NavButton:hover { background-color: #1e2d4d; color: #ffffff; }
+QPushButton#NavButton[active="true"] { background-color: #2563eb; color: #ffffff; }
 
-QPushButton#NavButton:hover {
-    background-color: #334155;
-    color: #ffffff;
-}
-
-QPushButton#NavButton[active="true"] {
-    background-color: #2563eb;
-    color: #ffffff;
-}
-
-QFrame#Card {
-    background-color: #ffffff;
-    border: 1px solid #cbd5e1;
-    border-radius: 8px;
-}
+QFrame#Card { background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; }
 
 QGroupBox {
-    background-color: #ffffff;
-    border: 1px solid #cbd5e1;
-    border-radius: 8px;
-    margin-top: 10px;
-    padding-top: 12px;
-    font-weight: bold;
-    color: #1e3a8a;
+    background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px;
+    margin-top: 12px; padding: 16px 8px 8px 8px; font-weight: bold; color: #1e3a8a;
 }
-
-QGroupBox::title {
-    subcontrol-origin: margin;
-    left: 12px;
-    padding: 0 6px;
-}
+QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 6px; }
 
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateEdit, QTextEdit, QPlainTextEdit {
-    background-color: #ffffff;
-    border: 1px solid #94a3b8;
-    border-radius: 5px;
-    padding: 5px 8px;
-    color: #0f172a;
-    selection-background-color: #2563eb;
+    background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 7px;
+    padding: 6px 9px; color: #0f172a; selection-background-color: #2563eb; selection-color: #ffffff;
 }
-
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QTextEdit:focus {
-    border: 1.5px solid #2563eb;
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus {
+    border: 2px solid #2563eb; background-color: #eff6ff; padding: 5px 8px;
+}
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {
+    background-color: #f1f5f9; color: #94a3b8;
 }
 
 QPushButton {
-    background-color: #e2e8f0;
-    color: #0f172a;
-    border: 1px solid #94a3b8;
-    border-radius: 5px;
-    padding: 6px 12px;
-    font-weight: 600;
+    background-color: #ffffff; color: #1e293b; border: 1px solid #cbd5e1;
+    border-radius: 7px; padding: 7px 14px; font-weight: 600;
 }
-
-QPushButton:hover {
-    background-color: #cbd5e1;
-}
-
-QPushButton[variant="primary"] {
-    background-color: #2563eb;
-    color: #ffffff;
-    border: 1px solid #1d4ed8;
-}
-QPushButton[variant="primary"]:hover {
-    background-color: #1d4ed8;
-}
-
-QPushButton[variant="success"] {
-    background-color: #16a34a;
-    color: #ffffff;
-    border: 1px solid #15803d;
-}
-QPushButton[variant="success"]:hover {
-    background-color: #15803d;
-}
-
-QPushButton[variant="warning"] {
-    background-color: #d97706;
-    color: #ffffff;
-    border: 1px solid #b45309;
-}
-QPushButton[variant="warning"]:hover {
-    background-color: #b45309;
-}
-
-QPushButton[variant="danger"] {
-    background-color: #dc2626;
-    color: #ffffff;
-    border: 1px solid #b91c1c;
-}
-QPushButton[variant="danger"]:hover {
-    background-color: #b91c1c;
-}
+QPushButton:hover { background-color: #eef2ff; border-color: #93c5fd; }
+QPushButton:focus { border: 2px solid #0f172a; }
+QPushButton:disabled { color: #94a3b8; background-color: #f1f5f9; }
+QPushButton[variant="primary"] { background-color: #2563eb; color: #ffffff; border-color: #2563eb; }
+QPushButton[variant="primary"]:hover { background-color: #1d4ed8; }
+QPushButton[variant="success"] { background-color: #16a34a; color: #ffffff; border-color: #16a34a; }
+QPushButton[variant="success"]:hover { background-color: #15803d; }
+QPushButton[variant="warning"] { background-color: #d97706; color: #ffffff; border-color: #d97706; }
+QPushButton[variant="warning"]:hover { background-color: #b45309; }
+QPushButton[variant="danger"] { background-color: #dc2626; color: #ffffff; border-color: #dc2626; }
+QPushButton[variant="danger"]:hover { background-color: #b91c1c; }
+QTableWidget QPushButton { padding: 2px 6px; margin: 3px; border-radius: 5px; }
 
 QTableWidget {
-    background-color: #ffffff;
-    alternate-background-color: #f8fafc;
-    gridline-color: #e2e8f0;
-    border: 1px solid #cbd5e1;
-    border-radius: 6px;
-    selection-background-color: #dbeafe;
-    selection-color: #0f172a;
+    background-color: #ffffff; alternate-background-color: #f8fafc; gridline-color: #eef2f7;
+    border: 1px solid #e2e8f0; border-radius: 8px;
+    selection-background-color: #bfdbfe; selection-color: #0f172a;
 }
-
+QTableWidget QLineEdit { padding: 0 4px; border-radius: 0; }
 QHeaderView::section {
-    background-color: #f1f5f9;
-    color: #1e293b;
-    font-weight: bold;
-    padding: 7px 6px;
-    border: none;
-    border-bottom: 2px solid #cbd5e1;
-    border-right: 1px solid #e2e8f0;
+    background-color: #eef2ff; color: #1e3a8a; font-weight: bold; padding: 8px 6px;
+    border: none; border-bottom: 2px solid #c7d2fe;
 }
 
-QTabWidget::pane {
-    border: 1px solid #cbd5e1;
-    background: #ffffff;
-    border-radius: 6px;
-}
-
+QTabWidget::pane { border: 1px solid #e2e8f0; background: #ffffff; border-radius: 8px; top: -1px; }
 QTabBar::tab {
-    background: #e2e8f0;
-    color: #334155;
-    padding: 8px 16px;
-    margin-right: 3px;
-    border-top-left-radius: 6px;
-    border-top-right-radius: 6px;
-    font-weight: 600;
+    background: #e2e8f0; color: #475569; padding: 9px 18px; margin-right: 4px;
+    border-top-left-radius: 8px; border-top-right-radius: 8px; font-weight: 600;
 }
-
-QTabBar::tab:selected {
-    background: #2563eb;
-    color: #ffffff;
-}
+QTabBar::tab:selected { background: #2563eb; color: #ffffff; }
+QStatusBar { color: #64748b; font-size: 11px; }
 """
+
+
+def _combo_arrow_qss() -> str:
+    """Mũi tên ComboBox sắc nét (tạo file SVG tạm để không phụ thuộc tài nguyên đóng gói)."""
+    svg = Path(tempfile.gettempdir()) / "tlm_combo_arrow.svg"
+    try:
+        svg.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8">'
+            '<path d="M1 1l5 5 5-5" fill="none" stroke="#475569" stroke-width="2"/></svg>',
+            encoding="utf-8",
+        )
+    except OSError:
+        return ""
+    return (
+        "QComboBox::drop-down, QDateEdit::drop-down { border: none; width: 26px; }"
+        f'QComboBox::down-arrow, QDateEdit::down-arrow {{ image: url("{svg.as_posix()}"); width: 12px; height: 8px; }}'
+    )
+
+
+def polish_widgets(root: QWidget) -> None:
+    """Chỉnh đồng loạt: bảng sọc dòng, ô số bỏ nút tăng giảm, hiện đúng ký tự '&' trên nút/tab."""
+    for table in root.findChildren(QTableWidget):
+        table.setAlternatingRowColors(True)
+        table.verticalHeader().setVisible(False)
+        table.verticalHeader().setDefaultSectionSize(36)
+    for spin in root.findChildren(QAbstractSpinBox):
+        if isinstance(spin, QDateTimeEdit):
+            continue
+        spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+    for button in root.findChildren(QPushButton):
+        if " & " in button.text():
+            shortcut = button.shortcut()
+            button.setText(button.text().replace(" & ", " && "))
+            button.setShortcut(shortcut)
+    for tabs in root.findChildren(QTabWidget):
+        for i in range(tabs.count()):
+            tabs.setTabText(i, tabs.tabText(i).replace(" & ", " && "))
+    for group in root.findChildren(QGroupBox):
+        group.setTitle(group.title().replace(" & ", " && "))
+
+
+def apply_light_theme(app: QApplication) -> None:
+    """Giao diện sáng thống nhất trên Windows/macOS, kể cả khi hệ điều hành bật chế độ tối."""
+    app.setStyle("Fusion")
+    palette = QPalette()
+    roles = {
+        QPalette.ColorRole.Window: "#f4f6fb",
+        QPalette.ColorRole.WindowText: "#0f172a",
+        QPalette.ColorRole.Base: "#ffffff",
+        QPalette.ColorRole.AlternateBase: "#f8fafc",
+        QPalette.ColorRole.Text: "#0f172a",
+        QPalette.ColorRole.Button: "#ffffff",
+        QPalette.ColorRole.ButtonText: "#0f172a",
+        QPalette.ColorRole.ToolTipBase: "#ffffff",
+        QPalette.ColorRole.ToolTipText: "#0f172a",
+        QPalette.ColorRole.PlaceholderText: "#94a3b8",
+        QPalette.ColorRole.Highlight: "#2563eb",
+        QPalette.ColorRole.HighlightedText: "#ffffff",
+    }
+    for role, color in roles.items():
+        palette.setColor(role, QColor(color))
+    app.setPalette(palette)
+    app.setStyleSheet(APP_QSS + _combo_arrow_qss())
 
 
 def make_money_spinbox(max_val: float = 99_000_000_000.0, step: float = 50_000.0) -> QDoubleSpinBox:
     sb = QDoubleSpinBox()
     sb.setDecimals(0)
+    sb.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
     sb.setRange(0.0, max_val)
     sb.setSingleStep(step)
     sb.setGroupSeparatorShown(True)

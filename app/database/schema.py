@@ -31,6 +31,11 @@ CREATE TABLE IF NOT EXISTS shop_settings (
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT UNIQUE NOT NULL,
@@ -390,13 +395,15 @@ def _seed_defaults(conn: sqlite3.Connection) -> None:
         (DEFAULT_SHOP_NAME,),
     )
 
-    conn.execute(
-        """
-        INSERT OR IGNORE INTO users (username, password_hash, full_name, role)
-        VALUES ('admin', ?, 'Chủ cửa hàng Thành Lương Mobile', 'OWNER')
-        """,
-        (hash_password("123456"),),
-    )
+    # Chỉ tạo tài khoản tạm khi chưa có ai; lần đăng nhập đầu bắt buộc đặt mật khẩu riêng
+    if not conn.execute("SELECT 1 FROM users").fetchone():
+        conn.execute(
+            """
+            INSERT INTO users (username, password_hash, full_name, role)
+            VALUES ('admin', ?, 'Chủ cửa hàng Thành Lương Mobile', 'OWNER')
+            """,
+            (hash_password("123456"),),
+        )
 
     default_categories = [
         ("DM-DT", "Điện thoại di động", "iPhone, Samsung, Xiaomi, OPPO, Vivo...", 1),
@@ -407,6 +414,8 @@ def _seed_defaults(conn: sqlite3.Connection) -> None:
         ("DM-VT", "Vật tư dự án & Lắp đặt", "Dây dẫn, Nguồn tổ ong, Tủ điện, Jack kết nối, Khung giá...", 6),
         ("DM-DV", "Dịch vụ Thiết kế & Kỹ thuật", "Thiết kế giải pháp/mạch, Công lắp đặt, Cài đặt phần mềm...", 7),
     ]
+    if conn.execute("SELECT 1 FROM categories").fetchone():
+        default_categories = []
     for code, name, desc, order in default_categories:
         conn.execute(
             """

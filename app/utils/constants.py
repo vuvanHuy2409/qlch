@@ -73,3 +73,10 @@ PAYMENT_METHODS = {
 }
 
 PAPER_SIZES = ["A5", "A4", "K80", "K58"]
+
+CUSTOMER_GROUP_LABELS = {
+    "RETAIL": "Khách lẻ",
+    "VIP": "Khách thân thiết VIP",
+    "DEALER": "Thợ / Đại lý",
+    "PROJECT": "Khách Dự án",
+}
