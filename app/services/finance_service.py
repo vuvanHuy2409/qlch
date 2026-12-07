@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from app.database.connection import get_connection, transaction
+from app.database.search import like_any
 
 
 def create_cashbook_voucher(data: Dict[str, Any]) -> int:
@@ -77,9 +78,9 @@ def list_cashbook_transactions(
         conds.append("c.tx_type = ?")
         params.append(tx_type)
     if search.strip():
-        kw = f"%{search.strip()}%"
-        conds.append("(c.tx_code LIKE ? OR c.description LIKE ? OR c.counterparty_name LIKE ? OR c.reference_code LIKE ?)")
-        params.extend([kw, kw, kw, kw])
+        cond, args = like_any(("c.tx_code", "c.description", "c.counterparty_name", "c.reference_code"), search)
+        conds.append(cond)
+        params.extend(args)
     where_sql = ("WHERE " + " AND ".join(conds)) if conds else ""
     sql = f"""
         SELECT c.*, COALESCE(b.bank_code || ' - ' || b.account_number,

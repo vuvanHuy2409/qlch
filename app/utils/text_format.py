@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
 
 def clean_spaces(raw: str | None) -> str:
@@ -35,3 +36,9 @@ def clean_phone(raw: str | None) -> str:
     """Bỏ dấu chấm / khoảng trắng trước khi lưu để tìm kiếm và đối chiếu khách hàng được chính xác."""
     text = clean_spaces(raw)
     return re.sub(r"\D", "", text) if re.fullmatch(r"[\d .\-]+", text) else text
+
+
+def fold_text(raw: str | None) -> str:
+    """Chữ thường, bỏ dấu Tiếng Việt: "Nguyễn Đức" -> "nguyen duc". Dùng để tìm kiếm không phân biệt dấu."""
+    text = str(raw or "").lower().replace("đ", "d")
+    return "".join(ch for ch in unicodedata.normalize("NFD", text) if not unicodedata.combining(ch))
