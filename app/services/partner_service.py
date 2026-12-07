@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from app.database.connection import get_connection, transaction
+from app.database.search import like_any
 from app.utils.text_format import clean_phone, clean_spaces, format_name
 from app.utils.vn_money import format_vnd
 
@@ -16,9 +17,9 @@ def list_customers(search: str = "", debt_only: bool = False) -> List[Dict[str, 
     if debt_only:
         conds.append("debt_balance > 0")
     if search.strip():
-        kw = f"%{search.strip()}%"
-        conds.append("(full_name LIKE ? OR phone LIKE ? OR code LIKE ? OR id_card_number LIKE ?)")
-        params.extend([kw, kw, kw, kw])
+        cond, args = like_any(("full_name", "phone", "code", "id_card_number"), search)
+        conds.append(cond)
+        params.extend(args)
     where_sql = ("WHERE " + " AND ".join(conds)) if conds else ""
     with get_connection() as conn:
         return [dict(r) for r in conn.execute(f"SELECT * FROM customers {where_sql} ORDER BY debt_balance DESC, id DESC", params).fetchall()]
@@ -135,9 +136,9 @@ def list_suppliers(search: str = "", debt_only: bool = False) -> List[Dict[str, 
     if debt_only:
         conds.append("debt_balance > 0")
     if search.strip():
-        kw = f"%{search.strip()}%"
-        conds.append("(name LIKE ? OR phone LIKE ? OR code LIKE ? OR contact_person LIKE ?)")
-        params.extend([kw, kw, kw, kw])
+        cond, args = like_any(("name", "phone", "code", "contact_person"), search)
+        conds.append(cond)
+        params.extend(args)
     where_sql = ("WHERE " + " AND ".join(conds)) if conds else ""
     with get_connection() as conn:
         return [dict(r) for r in conn.execute(f"SELECT * FROM suppliers {where_sql} ORDER BY debt_balance DESC, id DESC", params).fetchall()]

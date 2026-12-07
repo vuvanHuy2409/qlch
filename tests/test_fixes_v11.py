@@ -669,9 +669,21 @@ def test_pos_finds_products_by_name_or_code(isolated_env: Path) -> None:
     init_db()
     pid = save_product({"name": "Củ sạc nhanh", "sku": "CS-9", "retail_price": 50_000, "stock_qty": 5})
     view = PosSalesView()
-    for typed in ("cu sac", "Củ sạc", "CS-9"):
+    save_product({"name": "Cáp sạc", "sku": "CAP-1", "retail_price": 30_000, "stock_qty": 2})
+    # Gõ từ khoá (có hoặc không dấu) rồi Enter: lọc danh sách, chưa thêm vào đơn
+    for typed, expect in (("cu sac", 1), ("Củ sạc", 1), ("sac", 2)):
         view.inp_search.setText(typed)
-        view._pick_first_product()
+        view._on_search_enter()
+        assert view.tbl_catalog.rowCount() == expect, typed
+        assert view.cart == [] and view.inp_search.text() == typed
+    # Chọn dòng trong danh sách rồi Enter để bán
+    view.inp_search.setText("cu sac")
+    view._on_search_enter()
+    view._sell_selected_catalog_row()
+    # Quét đúng mã SKU / mã vạch thì đưa thẳng vào đơn
+    for _ in range(2):
+        view.inp_search.setText("CS-9")
+        view._on_search_enter()
         assert view.inp_search.text() == ""
     assert len(view.cart) == 1 and view.cart[0]["product_id"] == pid and view.cart[0]["quantity"] == 3
 
@@ -812,3 +824,37 @@ def test_click_on_empty_field_shows_suggestions(isolated_env: Path) -> None:
     assert completer.popup().isVisibleTo(completer.popup().parentWidget()) or completer.popup().isVisible()
     completer.popup().hide()
     view.close()
+
+
+def test_search_ignores_accents_everywhere(isolated_env: Path) -> None:
+    from PySide6.QtWidgets import QApplication, QLineEdit
+
+    from app.database.schema import init_db
+    from app.services.partner_service import list_customers, list_suppliers, save_customer, save_supplier
+    from app.services.product_service import list_products, save_product
+    from app.services.repair_service import list_repair_tickets, save_repair_ticket
+    from app.ui.widgets.suggest import attach_suggestions
+
+    app = QApplication.instance() or QApplication([])
+    init_db()
+    save_customer({"full_name": "Nguyễn Đức Quân", "phone": "0355730922"})
+    save_supplier({"name": "Điện Máy Hoà Phát", "phone": "0909111222"})
+    save_product({"name": "Ốp lưng iPhone", "sku": "OP-1", "retail_price": 10_000})
+    save_repair_ticket({"customer_name": "Trần Bình", "device_model": "Galaxy", "problem_desc": "Vỡ màn"})
+
+    for typed in ("nguyen duc", "NGUYỄN", "quan", "0355.730"):
+        assert len(list_customers(search=typed)) == 1, typed
+    assert len(list_suppliers(search="dien may hoa")) == 1
+    assert [p["sku"] for p in list_products(search="op lung")] == ["OP-1"]
+    assert len(list_repair_tickets(search="tran binh")) == 1
+
+    edit = QLineEdit()
+    suggester = attach_suggestions(edit, "search_customer")
+    assert suggester.matches("duc") == ["Nguyễn Đức Quân"]
+    assert suggester.matches("0355") == ["0355730922"]
+    edit.textEdited.emit("quan")
+    assert suggester.shown() == ["Nguyễn Đức Quân"]
+    assert suggester.completer.completionCount() == 1
+    index = suggester.completer.completionModel().index(0, 0)
+    assert suggester.completer.pathFromIndex(index) == "Nguyễn Đức Quân"
+    app.processEvents()

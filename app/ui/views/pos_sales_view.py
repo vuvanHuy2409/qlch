@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from PySide6.QtCore import QTimer, Qt
+from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
@@ -85,8 +86,9 @@ class PosSalesView(QWidget):
         self.inp_search.textChanged.connect(self._load_catalog)
         self.inp_search.setClearButtonEnabled(True)
         self.inp_search.setProperty("keepEnter", True)
-        self.inp_search.returnPressed.connect(self._pick_first_product)
-        self.search_completer = ProductCompleter(self.inp_search, self._pick_suggested_product)
+        # Giống tab Sản phẩm: gợi ý tên / mã, gõ từ khoá rồi Enter để lọc danh sách bên dưới
+        attach_suggestions(self.inp_search, "search_product")
+        self.inp_search.returnPressed.connect(self._on_search_enter)
 
         self.cmb_cat = QComboBox()
         self.cmb_cat.setMinimumContentsLength(7)
@@ -101,15 +103,24 @@ class PosSalesView(QWidget):
         filter_bar.addWidget(btn_new_prod)
         l_lay.addLayout(filter_bar)
 
-        self.tbl_catalog = QTableWidget(0, 5)
-        self.tbl_catalog.setHorizontalHeaderLabels(["ID", "Tên sản phẩm", "Tồn", "Giá bán", "Chọn"])
+        self.tbl_catalog = QTableWidget(0, 6)
+        self.tbl_catalog.setHorizontalHeaderLabels(["ID", "Mã SKU", "Tên sản phẩm", "Tồn", "Giá bán", "Chọn"])
         self.tbl_catalog.setColumnHidden(0, True)
-        self.tbl_catalog.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.tbl_catalog.setColumnWidth(2, 38)
-        self.tbl_catalog.setColumnWidth(3, 90)
-        self.tbl_catalog.setColumnWidth(4, 60)
+        self.tbl_catalog.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.tbl_catalog.setColumnWidth(1, 100)
+        self.tbl_catalog.setColumnWidth(3, 45)
+        self.tbl_catalog.setColumnWidth(4, 95)
+        self.tbl_catalog.setColumnWidth(5, 60)
+        self.tbl_catalog.verticalHeader().setVisible(False)
+        self.tbl_catalog.setAlternatingRowColors(True)
         self.tbl_catalog.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.tbl_catalog.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.tbl_catalog.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        # Chọn dòng bằng phím mũi tên rồi Enter để bán
+        for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            sc = QShortcut(QKeySequence(key), self.tbl_catalog)
+            sc.setContext(Qt.ShortcutContext.WidgetShortcut)
+            sc.activated.connect(self._sell_selected_catalog_row)
         col_left.setMinimumWidth(360)
         l_lay.addWidget(self.tbl_catalog, 1)
 
@@ -416,8 +427,7 @@ class PosSalesView(QWidget):
         self.cmb_bank.blockSignals(False)
 
         everything = list_products()
-        for completer in (self.search_completer, self.quick_completer):
-            completer.set_products(everything)
+        self.quick_completer.set_products(everything)
         self._load_catalog()
         self._render_live_receipt()
 
@@ -427,19 +437,34 @@ class PosSalesView(QWidget):
         self.catalog_map[product["id"]] = product
         self._pick_product_by_id(product["id"])
 
-    def _pick_first_product(self) -> None:
-        """Gõ tên / mã / mã vạch / IMEI rồi bấm Enter: đưa hàng khớp đầu tiên vào đơn."""
+    def _on_search_enter(self) -> None:
+        """Gõ từ khoá rồi Enter: hiện danh sách hàng chứa từ khoá để chọn.
+
+        Quét mã vạch / mã SKU / IMEI khớp đúng 1 món thì đưa thẳng vào đơn như trước.
+        """
         text = self.inp_search.text().strip()
+        self._load_catalog()
         if not text:
             return
-        product = self.search_completer.first_match(text)
-        if not product:
-            found = list_products(search=text)  # tìm thêm theo IMEI và thương hiệu
-            product = found[0] if found else None
-        if not product:
+        rows = list(self.catalog_map.values())
+        if not rows:
             show_info(self, "Không tìm thấy", f"Chưa có hàng '{text}'. Bấm 'Thêm hàng' để tạo mới.")
             return
-        self._pick_suggested_product(product)
+        key = text.lower()
+        exact = [p for p in rows if key in ((p["sku"] or "").lower(), (p["barcode"] or "").lower())]
+        if not exact and len(rows) == 1 and text.isdigit() and len(text) >= 14:
+            exact = rows  # IMEI quét đủ số
+        if len(exact) == 1:
+            self._pick_suggested_product(exact[0])
+            return
+        self.tbl_catalog.selectRow(0)
+        self.tbl_catalog.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _sell_selected_catalog_row(self) -> None:
+        row = self.tbl_catalog.currentRow()
+        item = self.tbl_catalog.item(row, 0) if row >= 0 else None
+        if item is not None:
+            self._pick_product_by_id(int(item.text()))
 
     def _quick_add_product(self) -> None:
         dlg = ProductEditorDialog(parent=self)
@@ -449,25 +474,32 @@ class PosSalesView(QWidget):
             self.refresh_data()
 
     def _load_catalog(self) -> None:
-        rows = list_products(
-            search=self.inp_search.text(),
-            category_id=self.cmb_cat.currentData(),
-        )
+        text = self.inp_search.text().strip()
+        cat_id = self.cmb_cat.currentData()
+        # Tìm có hoặc không dấu theo tên / mã / mã vạch / hãng / IMEI
+        rows = list_products(search=text, category_id=cat_id)
         # Hàng còn tồn và dịch vụ lên đầu, mặt hàng chưa nhập kho xuống cuối
         rows.sort(key=lambda p: p["tracking_type"] != "SERVICE" and p["stock_qty"] <= 0)
         self.catalog_map = {p["id"]: p for p in rows}
         self.tbl_catalog.setRowCount(len(rows))
         for i, p in enumerate(rows):
             self.tbl_catalog.setItem(i, 0, QTableWidgetItem(str(p["id"])))
-            self.tbl_catalog.setItem(i, 1, QTableWidgetItem(p["name"]))
+            self.tbl_catalog.setItem(i, 1, QTableWidgetItem(p["sku"] or ""))
+            self.tbl_catalog.setItem(i, 2, QTableWidgetItem(p["name"]))
             stock_txt = "DV" if p["tracking_type"] == "SERVICE" else f"{p['stock_qty']:g}"
-            self.tbl_catalog.setItem(i, 2, QTableWidgetItem(stock_txt))
-            self.tbl_catalog.setItem(i, 3, QTableWidgetItem(format_vnd(p["retail_price"])))
+            stock_item = QTableWidgetItem(stock_txt)
+            stock_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            if p["tracking_type"] != "SERVICE" and p["stock_qty"] <= 0:
+                stock_item.setForeground(QColor("#dc2626"))
+            self.tbl_catalog.setItem(i, 3, stock_item)
+            price_item = QTableWidgetItem(format_vnd(p["retail_price"]))
+            price_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.tbl_catalog.setItem(i, 4, price_item)
 
             btn_pick = QPushButton("Bán")
             btn_pick.setProperty("variant", "primary")
             btn_pick.clicked.connect(lambda _, pid=p["id"]: self._pick_product_by_id(pid))
-            self.tbl_catalog.setCellWidget(i, 4, btn_pick)
+            self.tbl_catalog.setCellWidget(i, 5, btn_pick)
 
     def _pick_product_by_id(self, pid: int) -> None:
         prod = self.catalog_map.get(pid)

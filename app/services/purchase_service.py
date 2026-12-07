@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from app.database.connection import get_connection, transaction
+from app.database.search import like_any
 from app.services.product_service import sync_product_imei_stock
 from app.utils.text_format import clean_phone, clean_spaces, format_name
 
@@ -277,9 +278,9 @@ def list_purchase_invoices(search: str = "", date_from: str = "", date_to: str =
     conds: List[str] = []
     params: List[Any] = []
     if search.strip():
-        kw = f"%{search.strip()}%"
-        conds.append("(p.invoice_code LIKE ? OR p.seller_name LIKE ? OR p.seller_phone LIKE ? OR s.name LIKE ?)")
-        params.extend([kw, kw, kw, kw])
+        cond, args = like_any(("p.invoice_code", "p.seller_name", "p.seller_phone", "s.name", "s.phone"), search)
+        conds.append(cond)
+        params.extend(args)
     if date_from:
         conds.append("substr(p.invoice_date, 1, 10) >= ?")
         params.append(date_from)

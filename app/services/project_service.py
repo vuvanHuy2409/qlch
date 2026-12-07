@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 from app.utils.text_format import clean_phone
 from app.services.product_service import sync_product_imei_stock
 from app.database.connection import get_connection, transaction
+from app.database.search import like_any
 from app.services.sales_service import create_sales_invoice
 
 
@@ -239,9 +240,9 @@ def list_projects(search: str = "", status: str = "", date_from: str = "", date_
         conds.append("status = ?")
         params.append(status)
     if search.strip():
-        kw = f"%{search.strip()}%"
-        conds.append("(project_code LIKE ? OR project_name LIKE ? OR customer_name LIKE ? OR customer_phone LIKE ?)")
-        params.extend([kw, kw, kw, kw])
+        cond, args = like_any(("project_code", "project_name", "customer_name", "customer_phone"), search)
+        conds.append(cond)
+        params.extend(args)
     if date_from:
         conds.append("date(created_at, 'localtime') >= ?")
         params.append(date_from)

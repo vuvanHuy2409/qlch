@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 
 from app.utils.text_format import clean_phone
 from app.database.connection import get_connection, transaction
+from app.database.search import like_any
 
 
 def _next_repair_code(conn: Any) -> str:
@@ -180,9 +181,9 @@ def list_repair_tickets(search: str = "", status: str = "", date_from: str = "",
         conds.append("status = ?")
         params.append(status)
     if search.strip():
-        kw = f"%{search.strip()}%"
-        conds.append("(ticket_code LIKE ? OR customer_name LIKE ? OR customer_phone LIKE ? OR device_model LIKE ? OR imei_serial LIKE ?)")
-        params.extend([kw, kw, kw, kw, kw])
+        cond, args = like_any(("ticket_code", "customer_name", "customer_phone", "device_model", "imei_serial"), search)
+        conds.append(cond)
+        params.extend(args)
     if date_from:
         conds.append("substr(received_date, 1, 10) >= ?")
         params.append(date_from)

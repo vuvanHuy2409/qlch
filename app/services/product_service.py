@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from app.database.connection import get_connection, transaction
+from app.database.search import like_any
 
 
 def list_categories() -> List[Dict[str, Any]]:
@@ -106,14 +107,12 @@ def list_products(
     if low_stock_only:
         conds.append("p.tracking_type != 'SERVICE' AND p.min_stock_qty > 0 AND p.stock_qty <= p.min_stock_qty")
     if search.strip():
-        kw = f"%{search.strip()}%"
+        cond, args = like_any(("p.name", "p.sku", "p.barcode", "p.brand"), search)
+        imei_cond, imei_args = like_any(("im.imei_1", "im.imei_2", "im.serial_number"), search)
         conds.append(
-            """(
-                p.name LIKE ? OR p.sku LIKE ? OR p.barcode LIKE ? OR p.brand LIKE ?
-                OR EXISTS (SELECT 1 FROM product_imeis im WHERE im.product_id = p.id AND im.imei_1 LIKE ?)
-            )"""
+            f"({cond} OR EXISTS (SELECT 1 FROM product_imeis im WHERE im.product_id = p.id AND {imei_cond}))"
         )
-        params.extend([kw, kw, kw, kw, kw])
+        params.extend(args + imei_args)
 
     where_sql = ("WHERE " + " AND ".join(conds)) if conds else ""
     sql = f"""
@@ -291,9 +290,9 @@ def list_imeis(
         conds.append("im.status = ?")
         params.append(status)
     if search.strip():
-        kw = f"%{search.strip()}%"
-        conds.append("(im.imei_1 LIKE ? OR im.imei_2 LIKE ? OR im.serial_number LIKE ? OR p.name LIKE ? OR p.sku LIKE ?)")
-        params.extend([kw, kw, kw, kw, kw])
+        cond, args = like_any(("im.imei_1", "im.imei_2", "im.serial_number", "p.name", "p.sku"), search)
+        conds.append(cond)
+        params.extend(args)
     if date_from:
         conds.append("date(im.imported_at, 'localtime') >= ?")
         params.append(date_from)

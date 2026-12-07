@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from app.utils.text_format import clean_phone
 from app.database.connection import get_connection, transaction
+from app.database.search import like_any
 from app.services.product_service import sync_product_imei_stock
 from app.utils.vietqr import strip_accents_ascii
 
@@ -385,14 +386,12 @@ def list_sales_invoices(search: str = "", date_from: str = "", date_to: str = ""
     if not include_cancelled:
         conds.append("s.status = 'COMPLETED'")
     if search.strip():
-        kw = f"%{search.strip()}%"
+        cond, args = like_any(("s.invoice_code", "s.customer_name", "s.customer_phone"), search)
+        item_cond, item_args = like_any(("si.imei_display", "si.item_name"), search)
         conds.append(
-            """(
-                s.invoice_code LIKE ? OR s.customer_name LIKE ? OR s.customer_phone LIKE ?
-                OR EXISTS (SELECT 1 FROM sales_items si WHERE si.sales_invoice_id = s.id AND (si.imei_display LIKE ? OR si.item_name LIKE ?))
-            )"""
+            f"({cond} OR EXISTS (SELECT 1 FROM sales_items si WHERE si.sales_invoice_id = s.id AND {item_cond}))"
         )
-        params.extend([kw, kw, kw, kw, kw])
+        params.extend(args + item_args)
     if date_from:
         conds.append("substr(s.invoice_date, 1, 10) >= ?")
         params.append(date_from)
@@ -494,9 +493,6 @@ def lookup_warranty_records(keyword: str = "") -> List[Dict[str, Any]]:
     Để trống thì liệt kê mọi máy có bảo hành; có từ khoá thì tìm theo tên hàng, IMEI, khách, SĐT, mã hoá đơn.
     """
     word = keyword.strip()
-    kw = f"%{word}%"
-    # SĐT lưu dạng số liền nên cho phép gõ kèm dấu chấm / khoảng trắng
-    phone_kw = f"%{clean_phone(word)}%"
     sold = """
         SELECT si.item_name, si.imei_display, si.warranty_months, si.warranty_expire_date, si.line_total,
                s.id AS invoice_id, s.invoice_code, s.invoice_date, s.customer_name, s.customer_phone,
@@ -513,12 +509,11 @@ def lookup_warranty_records(keyword: str = "") -> List[Dict[str, Any]]:
         WHERE {cond}
     """
     if word:
-        sold_cond = (
-            "(si.item_name LIKE ? OR si.imei_display LIKE ? OR s.customer_phone LIKE ? "
-            "OR s.customer_name LIKE ? OR s.invoice_code LIKE ?)"
+        sold_cond, sold_args = like_any(
+            ("si.item_name", "si.imei_display", "s.customer_phone", "s.customer_name", "s.invoice_code"), word
         )
-        manual_cond = "(item_name LIKE ? OR imei_serial LIKE ? OR customer_phone LIKE ? OR customer_name LIKE ?)"
-        params = [kw, kw, phone_kw, kw, kw, kw, kw, phone_kw, kw]
+        manual_cond, manual_args = like_any(("item_name", "imei_serial", "customer_phone", "customer_name"), word)
+        params = sold_args + manual_args
     else:
         sold_cond, manual_cond, params = "si.warranty_months > 0", "1 = 1", []
     sql = (
