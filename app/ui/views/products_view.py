@@ -216,6 +216,7 @@ class ProductsView(QWidget):
 
         filter_row = QHBoxLayout()
         self.inp_search = QLineEdit()
+        self.inp_search.setClearButtonEnabled(True)
         attach_suggestions(self.inp_search, "search_product")
         self.inp_search.setPlaceholderText("Tìm tên, mã, IMEI")
         self.inp_search.textChanged.connect(self._load_products)
@@ -294,6 +295,7 @@ class ProductsView(QWidget):
 
         bar = QHBoxLayout()
         self.inp_imei_search = QLineEdit()
+        self.inp_imei_search.setClearButtonEnabled(True)
         attach_suggestions(self.inp_imei_search, "search_imei")
         self.inp_imei_search.setPlaceholderText("Tìm IMEI, tên máy")
         self.inp_imei_search.textChanged.connect(self._load_imeis)

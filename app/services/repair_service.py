@@ -20,6 +20,17 @@ def _next_repair_code(conn: Any) -> str:
         cnt += 1
 
 
+def _ensure_customer(conn: Any, name: str, phone: str) -> None:
+    """Tự tạo khách hàng (nếu chưa có theo SĐT) để hiện ở tab Khách hàng - Công nợ."""
+    if not name or not phone:
+        return
+    if conn.execute("SELECT 1 FROM customers WHERE REPLACE(REPLACE(phone, ' ', ''), '.', '') = ?", (phone,)).fetchone():
+        return
+    from app.services.sales_service import _insert_customer
+
+    _insert_customer(conn, name, phone, "")
+
+
 def save_repair_ticket(data: Dict[str, Any]) -> Dict[str, Any]:
     cust_name = (data.get("customer_name") or "").strip()
     device_model = (data.get("device_model") or "").strip()
@@ -36,6 +47,7 @@ def save_repair_ticket(data: Dict[str, Any]) -> Dict[str, Any]:
     status = (data.get("status") or "RECEIVED").strip()
 
     with transaction() as conn:
+        _ensure_customer(conn, cust_name, clean_phone(data.get("customer_phone")))
         bank_id = data.get("bank_account_id")
         if not bank_id:
             b = conn.execute("SELECT id FROM bank_accounts WHERE is_active = 1 ORDER BY is_default DESC, id ASC LIMIT 1").fetchone()

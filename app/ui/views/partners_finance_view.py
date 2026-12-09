@@ -271,6 +271,7 @@ class PartnersFinanceView(QWidget):
 
     def _build_customers_tab(self) -> QWidget:
         self.inp_c_search = QLineEdit()
+        self.inp_c_search.setClearButtonEnabled(True)
         attach_suggestions(self.inp_c_search, "search_customer")
         self.inp_c_search.setPlaceholderText("Tìm tên, SĐT")
         self.inp_c_search.textChanged.connect(self._load_customers)
@@ -289,6 +290,7 @@ class PartnersFinanceView(QWidget):
 
     def _build_suppliers_tab(self) -> QWidget:
         self.inp_s_search = QLineEdit()
+        self.inp_s_search.setClearButtonEnabled(True)
         attach_suggestions(self.inp_s_search, "search_supplier")
         self.inp_s_search.setPlaceholderText("Tìm tên, SĐT, người liên hệ")
         self.inp_s_search.textChanged.connect(self._load_suppliers)
