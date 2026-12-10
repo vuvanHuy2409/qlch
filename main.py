@@ -32,6 +32,9 @@ def main() -> int:
     # Đồng bộ CSDL trước khi mở giao diện; lỗi thì báo rõ thay vì tắt im lặng
     try:
         init_db(PathManager.load().db_file_path)
+        from app.services.repair_service import link_existing_tickets
+
+        link_existing_tickets()  # phiếu sửa chữa cũ -> khách hàng + công nợ (chạy một lần cho mỗi phiếu)
     except Exception as exc:
         report_uncaught(type(exc), exc, exc.__traceback__)
         return 1
