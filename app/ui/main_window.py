@@ -101,6 +101,8 @@ class MainWindow(QMainWindow):
         self.lbl_hotline.setStyleSheet("color:#93c5fd; font-size:12px; font-weight:600;")
 
         self.inp_global_lookup = QLineEdit()
+
+        self.inp_global_lookup.setClearButtonEnabled(True)
         attach_suggestions(self.inp_global_lookup, "search_warranty")
         self.inp_global_lookup.setProperty("keepEnter", True)
         self.inp_global_lookup.setPlaceholderText("Tra bảo hành: IMEI / SĐT")

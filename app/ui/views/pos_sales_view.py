@@ -205,9 +205,11 @@ class PosSalesView(QWidget):
 
         cust_row = QHBoxLayout()
         self.inp_cust_name = QLineEdit()
+        self.inp_cust_name.setClearButtonEnabled(True)
         self.inp_cust_name.setPlaceholderText("Tên khách")
         self.inp_cust_name.textChanged.connect(self._schedule_preview)
         self.inp_cust_phone = QLineEdit()
+        self.inp_cust_phone.setClearButtonEnabled(True)
         install_phone_format(self.inp_cust_phone)
         self.inp_cust_phone.setPlaceholderText("SĐT")
         self.inp_cust_phone.textChanged.connect(self._schedule_preview)

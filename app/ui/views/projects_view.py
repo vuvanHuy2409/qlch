@@ -78,6 +78,7 @@ class ProjectsView(QWidget):
 
         s_bar = QVBoxLayout()
         self.inp_search = QLineEdit()
+        self.inp_search.setClearButtonEnabled(True)
         attach_suggestions(self.inp_search, "search_project")
         self.inp_search.setPlaceholderText("Tìm tên, khách")
         self.inp_search.textChanged.connect(self._load_saved_list)
@@ -139,8 +140,10 @@ class ProjectsView(QWidget):
 
         m_row2 = QHBoxLayout()
         self.inp_cust_name = QLineEdit()
+        self.inp_cust_name.setClearButtonEnabled(True)
         self.inp_cust_name.setPlaceholderText("Tên khách")
         self.inp_cust_phone = QLineEdit()
+        self.inp_cust_phone.setClearButtonEnabled(True)
         install_phone_format(self.inp_cust_phone)
         self.cust_completers = attach_customer_suggestions(self.inp_cust_name, self.inp_cust_phone)
         self.inp_cust_phone.setPlaceholderText("Số điện thoại")
