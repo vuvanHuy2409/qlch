@@ -46,6 +46,7 @@ class InvoicesHistoryView(QWidget):
 
         top = QHBoxLayout()
         self.inp_search = QLineEdit()
+        self.inp_search.setClearButtonEnabled(True)
         attach_suggestions(self.inp_search, "search_invoice")
         self.inp_search.setPlaceholderText("Tìm mã, khách, SĐT, IMEI")
         self.inp_search.textChanged.connect(self.refresh_data)

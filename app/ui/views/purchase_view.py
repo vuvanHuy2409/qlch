@@ -80,6 +80,7 @@ class PurchaseView(QWidget):
         self.cmb_prod = QComboBox()
         self.cmb_prod.setEditable(True)
         self.cmb_prod.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.cmb_prod.lineEdit().setClearButtonEnabled(True)
         self.cmb_prod.completer().setFilterMode(Qt.MatchFlag.MatchContains)
         self.cmb_prod.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
         self.cmb_prod.setMinimumContentsLength(24)
@@ -118,6 +119,7 @@ class PurchaseView(QWidget):
         imei_bar = QHBoxLayout()
         self.inp_imeis = QLineEdit()
         self.inp_imeis.setPlaceholderText("Cách nhau bằng dấu phẩy")
+        self.inp_imeis.setClearButtonEnabled(True)
         imei_bar.addWidget(QLabel("IMEI:"))
         imei_bar.addWidget(self.inp_imeis, 1)
         l_lay.addLayout(imei_bar)
@@ -160,8 +162,11 @@ class PurchaseView(QWidget):
         sup_row.addWidget(self.cmb_supplier, 1)
 
         self.inp_seller_name = QLineEdit()
+
+        self.inp_seller_name.setClearButtonEnabled(True)
         attach_suggestions(self.inp_seller_name, "seller_name")
         self.inp_seller_phone = QLineEdit()
+        self.inp_seller_phone.setClearButtonEnabled(True)
         install_phone_format(self.inp_seller_phone)
 
         self.spn_ship = make_money_spinbox()
@@ -246,6 +251,7 @@ class PurchaseView(QWidget):
         self.inp_hist_search = QLineEdit()
         attach_suggestions(self.inp_hist_search, "search_purchase")
         self.inp_hist_search.setPlaceholderText("Tìm mã phiếu, nhà cung cấp, SĐT")
+        self.inp_hist_search.setClearButtonEnabled(True)
         self.inp_hist_search.textChanged.connect(self._load_history)
 
         btn_print = QPushButton("Xem và in")

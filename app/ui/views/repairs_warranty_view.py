@@ -66,6 +66,7 @@ class RepairsWarrantyView(QWidget):
         l_lay = QVBoxLayout(left)
         bar = QHBoxLayout()
         self.inp_rep_search = QLineEdit()
+        self.inp_rep_search.setClearButtonEnabled(True)
         attach_suggestions(self.inp_rep_search, "search_repair")
         self.inp_rep_search.setPlaceholderText("Tìm mã, khách, SĐT, máy")
         self.inp_rep_search.textChanged.connect(self._load_tickets)
@@ -111,7 +112,10 @@ class RepairsWarrantyView(QWidget):
         self.cmb_type.addItem("Bảo hành miễn phí / Hỗ trợ", "WARRANTY")
 
         self.inp_cust_name = QLineEdit()
+
+        self.inp_cust_name.setClearButtonEnabled(True)
         self.inp_cust_phone = QLineEdit()
+        self.inp_cust_phone.setClearButtonEnabled(True)
         install_phone_format(self.inp_cust_phone)
         self.cust_completers = attach_customer_suggestions(self.inp_cust_name, self.inp_cust_phone)
         self.inp_device = QLineEdit()
@@ -200,6 +204,7 @@ class RepairsWarrantyView(QWidget):
 
         s_row = QHBoxLayout()
         self.inp_w_query = QLineEdit()
+        self.inp_w_query.setClearButtonEnabled(True)
         attach_suggestions(self.inp_w_query, "search_warranty")
         self.inp_w_query.setProperty("keepEnter", True)
         self.inp_w_query.setPlaceholderText("Tên máy, IMEI, khách, SĐT hoặc mã hoá đơn")
