@@ -20,24 +20,55 @@ def _next_repair_code(conn: Any) -> str:
         cnt += 1
 
 
-def _ensure_customer(conn: Any, name: str, phone: str) -> None:
-    """Tự tạo khách hàng (nếu chưa có) để hiện ở tab Khách hàng - Công nợ.
-
-    Có SĐT: đối chiếu theo SĐT. Không có SĐT: đối chiếu theo tên (không dấu, không phân biệt hoa thường).
-    """
+def _find_customer_id(conn: Any, name: str, phone: str) -> Optional[int]:
+    """Tìm khách theo SĐT (nếu có) hoặc theo tên không dấu (nếu không có SĐT)."""
     if not name:
-        return
+        return None
     if phone:
-        found = conn.execute(
-            "SELECT 1 FROM customers WHERE REPLACE(REPLACE(REPLACE(phone, ' ', ''), '.', ''), '-', '') = ?", (phone,)
+        row = conn.execute(
+            "SELECT id FROM customers WHERE REPLACE(REPLACE(REPLACE(phone, ' ', ''), '.', ''), '-', '') = ?", (phone,)
         ).fetchone()
     else:
-        found = conn.execute("SELECT 1 FROM customers WHERE fold(full_name) = fold(?)", (name,)).fetchone()
+        row = conn.execute("SELECT id FROM customers WHERE fold(full_name) = fold(?)", (name,)).fetchone()
+    return int(row["id"]) if row else None
+
+
+def _ensure_customer(conn: Any, name: str, phone: str) -> Optional[int]:
+    """Tự tạo khách hàng (nếu chưa có) để hiện ở tab Khách hàng - Công nợ, trả về id khách."""
+    if not name:
+        return None
+    found = _find_customer_id(conn, name, phone)
     if found:
-        return
+        return found
     from app.services.sales_service import _insert_customer
 
-    _insert_customer(conn, name, phone, "")
+    return _insert_customer(conn, name, phone, "")
+
+
+def _apply_customer_amounts(conn: Any, customer_id: Optional[int], total: float, paid: float, sign: int) -> None:
+    """Cộng (sign=1) hoặc hoàn lại (sign=-1) tiền phiếu vào Tổng đã mua và Công nợ của khách."""
+    if not customer_id:
+        return
+    total = max(0.0, float(total or 0))
+    debt = max(0.0, total - max(0.0, float(paid or 0)))
+    conn.execute(
+        "UPDATE customers SET total_spent = MAX(0, total_spent + ?), debt_balance = MAX(0, debt_balance + ?) WHERE id = ?",
+        (sign * total, sign * debt, customer_id),
+    )
+
+
+def link_existing_tickets() -> int:
+    """Phiếu cũ (làm trước khi có tính năng này) chưa gắn khách: tạo/gắn khách và cộng tiền vào công nợ một lần."""
+    n = 0
+    with transaction() as conn:
+        for t in conn.execute("SELECT * FROM repair_tickets WHERE customer_id IS NULL").fetchall():
+            cid = _ensure_customer(conn, (t["customer_name"] or "").strip(), clean_phone(t["customer_phone"]))
+            if not cid:
+                continue
+            conn.execute("UPDATE repair_tickets SET customer_id = ? WHERE id = ?", (cid, t["id"]))
+            _apply_customer_amounts(conn, cid, t["total_charge"], t["paid_amount"], 1)
+            n += 1
+    return n
 
 
 def save_repair_ticket(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -56,7 +87,7 @@ def save_repair_ticket(data: Dict[str, Any]) -> Dict[str, Any]:
     status = (data.get("status") or "RECEIVED").strip()
 
     with transaction() as conn:
-        _ensure_customer(conn, cust_name, clean_phone(data.get("customer_phone")))
+        cust_id = _ensure_customer(conn, cust_name, clean_phone(data.get("customer_phone")))
         bank_id = data.get("bank_account_id")
         if not bank_id:
             b = conn.execute("SELECT id FROM bank_accounts WHERE is_active = 1 ORDER BY is_default DESC, id ASC LIMIT 1").fetchone()
@@ -64,17 +95,20 @@ def save_repair_ticket(data: Dict[str, Any]) -> Dict[str, Any]:
                 bank_id = int(b["id"])
 
         if tid:
-            old = conn.execute("SELECT paid_amount, ticket_code FROM repair_tickets WHERE id = ?", (tid,)).fetchone()
+            old = conn.execute("SELECT paid_amount, total_charge, customer_id, ticket_code FROM repair_tickets WHERE id = ?", (tid,)).fetchone()
             old_paid = float(old["paid_amount"]) if old else 0.0
             tcode = old["ticket_code"] if old else ""
             if paid_amount < old_paid:
                 raise ValueError(
                     "Không giảm được số tiền đã thu vì Sổ quỹ đã ghi nhận. Nếu nhập sai, hãy xoá phiếu rồi lập lại."
                 )
+            if old:
+                _apply_customer_amounts(conn, old["customer_id"], old["total_charge"], old["paid_amount"], -1)
+            _apply_customer_amounts(conn, cust_id, total_charge, paid_amount, 1)
             conn.execute(
                 """
                 UPDATE repair_tickets
-                SET ticket_type = ?, customer_name = ?, customer_phone = ?, device_model = ?,
+                SET customer_id = ?, ticket_type = ?, customer_name = ?, customer_phone = ?, device_model = ?,
                     imei_serial = ?, device_passcode = ?, accessories = ?, condition_in = ?,
                     problem_desc = ?, diagnosis_note = ?, parts_cost_total = ?, parts_price_total = ?,
                     labor_fee = ?, total_charge = ?, paid_amount = ?, bank_account_id = ?,
@@ -83,6 +117,7 @@ def save_repair_ticket(data: Dict[str, Any]) -> Dict[str, Any]:
                 WHERE id = ?
                 """,
                 (
+                    cust_id,
                     (data.get("ticket_type") or "REPAIR").strip(),
                     cust_name,
                     clean_phone(data.get("customer_phone")),
@@ -137,14 +172,15 @@ def save_repair_ticket(data: Dict[str, Any]) -> Dict[str, Any]:
             cur = conn.execute(
                 """
                 INSERT INTO repair_tickets (
-                    ticket_code, ticket_type, customer_name, customer_phone, device_model,
+                    ticket_code, customer_id, ticket_type, customer_name, customer_phone, device_model,
                     imei_serial, device_passcode, accessories, condition_in, problem_desc,
                     diagnosis_note, parts_cost_total, parts_price_total, labor_fee, total_charge,
                     paid_amount, bank_account_id, status, received_date, promised_date, notes
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     tcode,
+                    cust_id,
                     (data.get("ticket_type") or "REPAIR").strip(),
                     cust_name,
                     clean_phone(data.get("customer_phone")),
@@ -168,6 +204,7 @@ def save_repair_ticket(data: Dict[str, Any]) -> Dict[str, Any]:
                 ),
             )
             target_id = int(cur.lastrowid)
+            _apply_customer_amounts(conn, cust_id, total_charge, paid_amount, 1)
             if paid_amount > 0:
                 channel = data.get("payment_channel", "CASH")
                 conn.execute(
@@ -245,4 +282,7 @@ def delete_repair_ticket(ticket_id: int) -> None:
             "DELETE FROM cashbook_transactions WHERE reference_type = 'REPAIR_TICKET' AND reference_id = ?",
             (ticket_id,),
         )
+        tk = conn.execute("SELECT customer_id, total_charge, paid_amount FROM repair_tickets WHERE id = ?", (ticket_id,)).fetchone()
+        if tk:
+            _apply_customer_amounts(conn, tk["customer_id"], tk["total_charge"], tk["paid_amount"], -1)
         conn.execute("DELETE FROM repair_tickets WHERE id = ?", (ticket_id,))
