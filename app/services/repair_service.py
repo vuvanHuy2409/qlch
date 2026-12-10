@@ -21,10 +21,19 @@ def _next_repair_code(conn: Any) -> str:
 
 
 def _ensure_customer(conn: Any, name: str, phone: str) -> None:
-    """Tự tạo khách hàng (nếu chưa có theo SĐT) để hiện ở tab Khách hàng - Công nợ."""
-    if not name or not phone:
+    """Tự tạo khách hàng (nếu chưa có) để hiện ở tab Khách hàng - Công nợ.
+
+    Có SĐT: đối chiếu theo SĐT. Không có SĐT: đối chiếu theo tên (không dấu, không phân biệt hoa thường).
+    """
+    if not name:
         return
-    if conn.execute("SELECT 1 FROM customers WHERE REPLACE(REPLACE(phone, ' ', ''), '.', '') = ?", (phone,)).fetchone():
+    if phone:
+        found = conn.execute(
+            "SELECT 1 FROM customers WHERE REPLACE(REPLACE(REPLACE(phone, ' ', ''), '.', ''), '-', '') = ?", (phone,)
+        ).fetchone()
+    else:
+        found = conn.execute("SELECT 1 FROM customers WHERE fold(full_name) = fold(?)", (name,)).fetchone()
+    if found:
         return
     from app.services.sales_service import _insert_customer
 
