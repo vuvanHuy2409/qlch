@@ -221,6 +221,16 @@ class PartnersFinanceView(QWidget):
         filter_row.addWidget(self.cmb_filter_type)
         filter_row.addWidget(self.cmb_filter_channel)
         filter_row.addWidget(self.date_filter)
+        self.category_buttons = []
+        for label, code in (("Điện thoại", "DM-DT"), ("Máy tính bảng", "DM-MTB")):
+            btn = QPushButton(label)
+            btn.setCheckable(True)
+            btn.setStyleSheet("QPushButton:checked { background:#2563eb; color:white; border-color:#2563eb; }")
+            btn.setToolTip("Chỉ xem phiếu bán hàng thuộc danh mục này. Bấm lần nữa để bỏ lọc.")
+            btn.setProperty("category_code", code)
+            btn.toggled.connect(self._load_cashbook)
+            self.category_buttons.append(btn)
+            filter_row.addWidget(btn)
         filter_row.addStretch()
         r_lay.addLayout(filter_row)
 
@@ -344,6 +354,7 @@ class PartnersFinanceView(QWidget):
             channel=self.cmb_filter_channel.currentData() or "",
             tx_type=self.cmb_filter_type.currentData() or "",
             search=self.inp_tx_search.text(),
+            category_codes=[b.property("category_code") for b in self.category_buttons if b.isChecked()],
         )
         income = sum(t["amount"] for t in txs if t["tx_type"] == "INCOME")
         expense = sum(t["amount"] for t in txs if t["tx_type"] != "INCOME")
