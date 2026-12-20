@@ -118,6 +118,28 @@ def list_cashbook_transactions(
     return rows
 
 
+def count_sold_units(category_codes: List[str], date_from: str = "", date_to: str = "") -> float:
+    """Số máy đã bán theo ngày hoá đơn, tính cả bán nợ; không tính hoá đơn đã huỷ."""
+    marks = ", ".join("?" * len(category_codes))
+    sql = f"""
+        SELECT COALESCE(SUM(si.quantity), 0)
+        FROM sales_items si
+        JOIN sales_invoices s ON s.id = si.sales_invoice_id
+        JOIN products p ON p.id = si.product_id
+        JOIN categories cat ON cat.id = p.category_id
+        WHERE s.status = 'COMPLETED' AND cat.code IN ({marks})
+    """
+    params: List[Any] = list(category_codes)
+    if date_from:
+        sql += " AND substr(s.invoice_date, 1, 10) >= ?"
+        params.append(date_from)
+    if date_to:
+        sql += " AND substr(s.invoice_date, 1, 10) <= ?"
+        params.append(date_to)
+    with get_connection() as conn:
+        return float(conn.execute(sql, params).fetchone()[0])
+
+
 def get_fund_balances() -> Dict[str, Any]:
     with get_connection() as conn:
         cash_in = conn.execute("SELECT COALESCE(SUM(amount), 0) FROM cashbook_transactions WHERE channel = 'CASH' AND tx_type = 'INCOME'").fetchone()[0]
