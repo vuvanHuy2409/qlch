@@ -62,7 +62,9 @@ def list_cashbook_transactions(
     channel: str = "",
     tx_type: str = "",
     search: str = "",
+    category_codes: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
+    """category_codes: chỉ lấy phiếu bán hàng có ít nhất một món thuộc các danh mục này."""
     conds: List[str] = []
     params: List[Any] = []
     if date_from:
@@ -85,6 +87,14 @@ def list_cashbook_transactions(
             f"(SELECT 1 FROM sales_items si WHERE si.sales_invoice_id = c.reference_id AND {item_cond})))"
         )
         params.extend(args + item_args)
+    if category_codes:
+        marks = ", ".join("?" * len(category_codes))
+        conds.append(
+            "c.reference_type = 'SALES_INVOICE' AND EXISTS (SELECT 1 FROM sales_items si "
+            "JOIN products p ON p.id = si.product_id JOIN categories cat ON cat.id = p.category_id "
+            f"WHERE si.sales_invoice_id = c.reference_id AND cat.code IN ({marks}))"
+        )
+        params.extend(category_codes)
     where_sql = ("WHERE " + " AND ".join(conds)) if conds else ""
     sql = f"""
         SELECT c.*, COALESCE(b.bank_code || ' - ' || b.account_number,
