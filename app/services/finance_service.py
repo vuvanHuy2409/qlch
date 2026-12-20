@@ -79,19 +79,33 @@ def list_cashbook_transactions(
         params.append(tx_type)
     if search.strip():
         cond, args = like_any(("c.tx_code", "c.description", "c.counterparty_name", "c.reference_code"), search)
-        conds.append(cond)
-        params.extend(args)
+        item_cond, item_args = like_any(("si.item_name", "si.imei_display"), search)
+        conds.append(
+            f"({cond} OR (c.reference_type = 'SALES_INVOICE' AND EXISTS "
+            f"(SELECT 1 FROM sales_items si WHERE si.sales_invoice_id = c.reference_id AND {item_cond})))"
+        )
+        params.extend(args + item_args)
     where_sql = ("WHERE " + " AND ".join(conds)) if conds else ""
     sql = f"""
         SELECT c.*, COALESCE(b.bank_code || ' - ' || b.account_number,
-               CASE WHEN c.channel = 'BANK' THEN 'TK đã xoá' ELSE 'Tiền mặt' END) AS account_label
+               CASE WHEN c.channel = 'BANK' THEN 'TK đã xoá' ELSE 'Tiền mặt' END) AS account_label,
+               CASE WHEN c.reference_type = 'SALES_INVOICE' THEN (
+                   SELECT group_concat(si.item_name || CASE WHEN si.quantity != 1 THEN printf(' x%g', si.quantity) ELSE '' END, ', ')
+                   FROM sales_items si WHERE si.sales_invoice_id = c.reference_id
+               ) END AS sold_items
         FROM cashbook_transactions c
         LEFT JOIN bank_accounts b ON b.id = c.bank_account_id
         {where_sql}
         ORDER BY c.id DESC
     """
     with get_connection() as conn:
-        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+    # Ghép tên hàng lúc đọc (không sửa dữ liệu) nên phiếu bán cũ cũng hiện nội dung
+    for row in rows:
+        sold = row.pop("sold_items")
+        if sold:
+            row["description"] = f"Bán {sold} — {row['description']}"
+    return rows
 
 
 def get_fund_balances() -> Dict[str, Any]:

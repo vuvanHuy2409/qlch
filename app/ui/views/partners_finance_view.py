@@ -364,7 +364,9 @@ class PartnersFinanceView(QWidget):
             self.tbl_cashbook.setItem(i, 3, QTableWidgetItem(tx["account_label"]))
             self.tbl_cashbook.setItem(i, 4, QTableWidgetItem(format_vnd(tx["amount"])))
             self.tbl_cashbook.setItem(i, 5, QTableWidgetItem(tx["counterparty_name"]))
-            self.tbl_cashbook.setItem(i, 6, QTableWidgetItem(tx["description"]))
+            d_it = QTableWidgetItem(tx["description"])
+            d_it.setToolTip(tx["description"])  # hoá đơn nhiều món: rê chuột để xem đủ
+            self.tbl_cashbook.setItem(i, 6, d_it)
 
     def _reset_bank_form(self) -> None:
         self.editing_bank_id = None
