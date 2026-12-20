@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from app.database.connection import get_connection, transaction
 from app.database.search import like_any
+from app.utils.text_format import fold_text
 
 
 def create_cashbook_voucher(data: Dict[str, Any]) -> int:
@@ -64,7 +66,7 @@ def list_cashbook_transactions(
     search: str = "",
     category_codes: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
-    """category_codes: chỉ lấy phiếu bán hàng có ít nhất một món thuộc các danh mục này."""
+    """category_codes: chỉ lấy phiếu bán hàng có điện thoại ("DM-DT") / máy tính bảng ("DM-MTB")."""
     conds: List[str] = []
     params: List[Any] = []
     if date_from:
@@ -88,13 +90,9 @@ def list_cashbook_transactions(
         )
         params.extend(args + item_args)
     if category_codes:
-        marks = ", ".join("?" * len(category_codes))
-        conds.append(
-            "c.reference_type = 'SALES_INVOICE' AND EXISTS (SELECT 1 FROM sales_items si "
-            "JOIN products p ON p.id = si.product_id JOIN categories cat ON cat.id = p.category_id "
-            f"WHERE si.sales_invoice_id = c.reference_id AND cat.code IN ({marks}))"
-        )
-        params.extend(category_codes)
+        ids = sorted({sale["invoice_id"] for sale in _sold_devices(category_codes)})
+        conds.append(f"c.reference_type = 'SALES_INVOICE' AND c.reference_id IN ({', '.join('?' * len(ids)) or 'NULL'})")
+        params.extend(ids)
     where_sql = ("WHERE " + " AND ".join(conds)) if conds else ""
     sql = f"""
         SELECT c.*, COALESCE(b.bank_code || ' - ' || b.account_number,
@@ -118,18 +116,53 @@ def list_cashbook_transactions(
     return rows
 
 
-def count_sold_units(category_codes: List[str], date_from: str = "", date_to: str = "") -> float:
-    """Số máy đã bán theo ngày hoá đơn, tính cả bán nợ; không tính hoá đơn đã huỷ."""
-    marks = ", ".join("?" * len(category_codes))
-    sql = f"""
-        SELECT COALESCE(SUM(si.quantity), 0)
+# Tên máy bắt đầu bằng hãng / dòng máy; phụ kiện kiểu "Cường lực iPhone", "Dây sạc iPad" vì thế không lọt
+_PHONE_NAME = re.compile(
+    r"^(dien thoai|dt |iphone|ip ?\d|samsung|ss |galaxy|oppo|vivo|xiaomi|redmi|poco|realme|nokia|itel|masstel|tecno|honor|huawei)"
+)
+_TABLET_NAME = re.compile(r"^(may tinh bang|ipad|tablet|(samsung |ss |xiaomi |redmi |oppo |lenovo )?(galaxy )?(tab|pad)\b)")
+_NOT_DEVICE = re.compile(
+    r"\b(sac|cap|op|kinh|cuong luc|dan|tai nghe|bao da|cu|day|adapter|chuot|ban phim|but|loa|dong ho|watch|buds|airpods"
+    r"|man hinh|camera|the nho|tivi|tv|router|wifi|du phong|thay)\b"
+)
+
+
+def _device_kind(name: str, category_code: str, category_name: str, tracking: str) -> str:
+    """"DM-DT" (điện thoại), "DM-MTB" (máy tính bảng) hoặc "" nếu không phải máy.
+
+    Ưu tiên danh mục đã xếp; chưa xếp đúng danh mục thì đoán theo tên để hoá đơn cũ vẫn lọc được.
+    """
+    if category_code in ("DM-DT", "DM-MTB"):
+        return category_code
+    if tracking == "SERVICE" or category_code == "DM-DV":
+        return ""
+    group = fold_text(category_name)
+    if not re.search(r"phu kien|linh kien", group):
+        if "may tinh bang" in group:
+            return "DM-MTB"
+        if "dien thoai" in group:
+            return "DM-DT"
+    title = fold_text(name).strip()
+    title = re.sub(r"^(may (?!tinh bang))", "", title)
+    if _NOT_DEVICE.search(title):
+        return ""
+    if _TABLET_NAME.search(title):
+        return "DM-MTB"
+    return "DM-DT" if _PHONE_NAME.search(title) else ""
+
+
+def _sold_devices(category_codes: List[str], date_from: str = "", date_to: str = "") -> List[Dict[str, Any]]:
+    """Các dòng máy đã bán (bỏ hoá đơn đã huỷ), đọc từ toàn bộ hoá đơn đang lưu."""
+    sql = """
+        SELECT s.id AS invoice_id, si.quantity, si.item_name, si.item_type,
+               p.tracking_type, cat.code AS category_code, cat.name AS category_name
         FROM sales_items si
         JOIN sales_invoices s ON s.id = si.sales_invoice_id
-        JOIN products p ON p.id = si.product_id
-        JOIN categories cat ON cat.id = p.category_id
-        WHERE s.status = 'COMPLETED' AND cat.code IN ({marks})
+        LEFT JOIN products p ON p.id = si.product_id
+        LEFT JOIN categories cat ON cat.id = p.category_id
+        WHERE s.status = 'COMPLETED'
     """
-    params: List[Any] = list(category_codes)
+    params: List[Any] = []
     if date_from:
         sql += " AND substr(s.invoice_date, 1, 10) >= ?"
         params.append(date_from)
@@ -137,7 +170,18 @@ def count_sold_units(category_codes: List[str], date_from: str = "", date_to: st
         sql += " AND substr(s.invoice_date, 1, 10) <= ?"
         params.append(date_to)
     with get_connection() as conn:
-        return float(conn.execute(sql, params).fetchone()[0])
+        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+    return [
+        r for r in rows
+        if r["item_type"] != "DESIGN_SERVICE"
+        and _device_kind(r["item_name"], r["category_code"] or "", r["category_name"] or "", r["tracking_type"] or "")
+        in category_codes
+    ]
+
+
+def count_sold_units(category_codes: List[str], date_from: str = "", date_to: str = "") -> float:
+    """Số máy đã bán theo ngày hoá đơn, tính cả bán nợ."""
+    return float(sum(r["quantity"] for r in _sold_devices(category_codes, date_from, date_to)))
 
 
 def get_fund_balances() -> Dict[str, Any]:
