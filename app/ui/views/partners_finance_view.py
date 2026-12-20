@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from app.ui.widgets.suggest import attach_suggestions
 from app.services.finance_service import (
+    count_sold_units,
     create_cashbook_voucher,
     delete_cashbook_voucher,
     get_fund_balances,
@@ -348,17 +349,20 @@ class PartnersFinanceView(QWidget):
 
     def _load_cashbook(self) -> None:
         d1, d2 = self.date_filter.date_range()
+        codes = [b.property("category_code") for b in self.category_buttons if b.isChecked()]
         txs = list_cashbook_transactions(
             date_from=d1,
             date_to=d2,
             channel=self.cmb_filter_channel.currentData() or "",
             tx_type=self.cmb_filter_type.currentData() or "",
             search=self.inp_tx_search.text(),
-            category_codes=[b.property("category_code") for b in self.category_buttons if b.isChecked()],
+            category_codes=codes,
         )
         income = sum(t["amount"] for t in txs if t["tx_type"] == "INCOME")
         expense = sum(t["amount"] for t in txs if t["tx_type"] != "INCOME")
+        sold = f"Đã bán: {count_sold_units(codes, d1, d2):g} máy | " if codes else ""
         self.lbl_tx_summary.setText(
+            sold +
             f"{len(txs)} giao dịch | Thu: {format_vnd(income)} | Chi: {format_vnd(expense)}"
             f" | Chênh lệch: {format_vnd(income - expense)}"
         )
